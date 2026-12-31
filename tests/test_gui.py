@@ -580,13 +580,16 @@ def test_usage_page_shows_limit_reported_by_the_cloud(window):
 
 # ---------------------------------------------------------------- Toast 与界面共用一个 Tk
 
-def test_toast_shares_the_gui_tk_and_works_from_other_threads(window):
+def test_toast_shares_the_gui_tk_and_works_from_other_threads(window, monkeypatch):
     """Toast 若另起一个线程跑第二个 Tk，会报「main thread is not in main loop」而弹不出来"""
     from core.ui import toast
+    from core.ui.toast_base import ToastWindowBase
     from core.ui.toast_manager import ToastMessageManager
+    # 屏蔽鼠标悬停暂停自动关闭：Windows VM 默认光标位于屏幕中央，会正好落在 Toast 上导致自动关闭被暂停
+    monkeypatch.setattr(ToastWindowBase, '_on_mouse_enter', lambda self, event=None: None)
     mgr = ToastMessageManager()
     assert mgr.root is window.root
-    t = threading.Thread(target=lambda: toast('来自后台线程的提示', duration=1000))
+    t = threading.Thread(target=lambda: toast('来自后台线程的提示', duration=500))
     t.start()
     t.join()
     assert wait_for(window, lambda: len(mgr.active_windows) == 1)

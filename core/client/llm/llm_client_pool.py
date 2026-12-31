@@ -82,9 +82,14 @@ class ClientPool:
                     timeout=read_timeout,
                 )
             else:
-                import httpx
+                import openai
                 from openai import OpenAI
-                http_timeout = httpx.Timeout(read_timeout, connect=APIConfig.DEFAULT_CONNECT_TIMEOUT)
+                # openai 3.x 迁移至 httpx2，优先使用 openai 导出的 Timeout 类型以同时兼容 httpx / httpx2
+                timeout_cls = getattr(openai, 'Timeout', None)
+                if timeout_cls is None:
+                    import httpx
+                    timeout_cls = httpx.Timeout
+                http_timeout = timeout_cls(read_timeout, connect=APIConfig.DEFAULT_CONNECT_TIMEOUT)
                 client = OpenAI(
                     base_url=final_url or None,
                     api_key=final_key,

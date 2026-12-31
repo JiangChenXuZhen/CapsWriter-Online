@@ -62,8 +62,15 @@ class TruncatingFileHandler(RotatingFileHandler):
             self.stream.close()
             self.stream = None
         path = Path(self.baseFilename)
-        archive = path.with_name(f'{path.stem}.{datetime.now():%Y%m%d-%H%M%S-%f}.log.gz')
-        pending = archive.with_suffix('.gz.tmp')
+        stamp = f'{datetime.now():%Y%m%d-%H%M%S-%f}'
+        seq = 0
+        while True:
+            suffix = f'-{seq}' if seq else ''
+            archive = path.with_name(f'{path.stem}.{stamp}{suffix}.log.gz')
+            pending = archive.with_suffix('.gz.tmp')
+            if not archive.exists() and not pending.exists():
+                break
+            seq += 1
         try:
             with path.open('rb') as src, gzip.open(pending, 'xb', compresslevel=9) as dst:
                 shutil.copyfileobj(src, dst)
