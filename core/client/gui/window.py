@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import logging
 import os
 import sys
@@ -445,3 +446,5 @@ class MainWindow:
             self.root.destroy()
         except tk.TclError:
             pass
+        # 立刻在 UI 主线程回收带循环引用的 Tk 封装对象，防止后续后台线程触发 GC 时引发 Tcl_AsyncDelete 崩溃
+        gc.collect()

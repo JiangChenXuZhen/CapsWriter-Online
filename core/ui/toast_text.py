@@ -78,9 +78,9 @@ class ToastWindowText(ToastWindowBase):
             stop_callback, markdown, editable
         )
 
-        # 创建字体对象用于计算行高
+        # 创建字体对象用于计算行高（显式绑定 parent_root，避免落到默认根窗口）
         font_name = self.font_family if self.font_family else DEFAULT_FONT_FAMILY
-        self.my_font = font.Font(family=font_name, size=self.font_size)
+        self.my_font = font.Font(root=parent_root, family=font_name, size=self.font_size)
         self.line_height = self.my_font.metrics('linespace')
         self.last_char_count = 0
 
@@ -152,6 +152,10 @@ class ToastWindowText(ToastWindowBase):
         if not streaming and markdown:
             self.window.update()
             self._switch_to_markdown()
+
+        # 布局与字体初始化完成后再重新起算自动关闭计时，避免慢机建窗耗时吃掉 duration
+        if not self.streaming and not self.mouse_inside:
+            self._start_destroy_timer()
 
     def _set_window_position(self, initial: bool = False) -> None:
         """设置窗口位置

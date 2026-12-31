@@ -586,7 +586,7 @@ def test_toast_shares_the_gui_tk_and_works_from_other_threads(window):
     from core.ui.toast_manager import ToastMessageManager
     mgr = ToastMessageManager()
     assert mgr.root is window.root
-    t = threading.Thread(target=lambda: toast('来自后台线程的提示', duration=400))
+    t = threading.Thread(target=lambda: toast('来自后台线程的提示', duration=1000))
     t.start()
     t.join()
     assert wait_for(window, lambda: len(mgr.active_windows) == 1)
