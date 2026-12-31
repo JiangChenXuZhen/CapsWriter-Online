@@ -1,0 +1,3 @@
+今天我们来测试一下语音输入功能，
+大概有十五六个热词需要识别。
+Please open the Cuba's dashboard and check the big query job status.

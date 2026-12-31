@@ -1,0 +1,352 @@
+{
+  "id": "v1_ChdQaHJmYXNMekU2RHF6N0lQMG9qV3NBOBIXUGhyZmFzTHpFNkRxejdJUDBvaldzQTg",
+  "status": "completed",
+  "usage": {
+    "total_tokens": 342,
+    "total_input_tokens": 307,
+    "input_tokens_by_modality": [
+      {
+        "modality": "audio",
+        "tokens": 306
+      },
+      {
+        "modality": "text",
+        "tokens": 1
+      }
+    ],
+    "total_cached_tokens": 0,
+    "total_output_tokens": 35,
+    "total_tool_use_tokens": 0,
+    "total_thought_tokens": 0
+  },
+  "created": "2026-10-26T09:15:43Z",
+  "updated": "2026-10-26T09:15:43Z",
+  "service_tier": "standard",
+  "steps": [
+    {
+      "content": [
+        {
+          "text": "今天我們來測試一下語音輸入功能，大概有 15六個熱詞需要識別。 Please open the Cuba dashboard and check the big query job status.",
+          "annotations": [
+            {
+              "start_index": 0,
+              "end_index": 3,
+              "text": "今",
+              "start_offset": "0.100s",
+              "end_offset": "0.200s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 3,
+              "end_index": 6,
+              "text": "天",
+              "start_offset": "0.200s",
+              "end_offset": "0.600s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 6,
+              "end_index": 9,
+              "text": "我",
+              "start_offset": "0.600s",
+              "end_offset": "0.800s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 9,
+              "end_index": 12,
+              "text": "們",
+              "start_offset": "0.800s",
+              "end_offset": "1s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 12,
+              "end_index": 15,
+              "text": "來",
+              "start_offset": "1s",
+              "end_offset": "1.200s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 15,
+              "end_index": 18,
+              "text": "測",
+              "start_offset": "1.200s",
+              "end_offset": "1.400s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 18,
+              "end_index": 21,
+              "text": "試",
+              "start_offset": "1.400s",
+              "end_offset": "1.600s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 21,
+              "end_index": 24,
+              "text": "一",
+              "start_offset": "1.600s",
+              "end_offset": "1.700s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 24,
+              "end_index": 27,
+              "text": "下",
+              "start_offset": "1.700s",
+              "end_offset": "2s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 27,
+              "end_index": 30,
+              "text": "語",
+              "start_offset": "2s",
+              "end_offset": "2.200s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 30,
+              "end_index": 33,
+              "text": "音",
+              "start_offset": "2.200s",
+              "end_offset": "2.400s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 33,
+              "end_index": 36,
+              "text": "輸",
+              "start_offset": "2.400s",
+              "end_offset": "2.600s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 36,
+              "end_index": 39,
+              "text": "入",
+              "start_offset": "2.600s",
+              "end_offset": "2.800s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 39,
+              "end_index": 42,
+              "text": "功",
+              "start_offset": "2.800s",
+              "end_offset": "3s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 42,
+              "end_index": 48,
+              "text": "能，",
+              "start_offset": "3s",
+              "end_offset": "3.500s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 48,
+              "end_index": 51,
+              "text": "大",
+              "start_offset": "3.700s",
+              "end_offset": "3.900s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 51,
+              "end_index": 54,
+              "text": "概",
+              "start_offset": "3.900s",
+              "end_offset": "4.100s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 54,
+              "end_index": 57,
+              "text": "有",
+              "start_offset": "4.100s",
+              "end_offset": "4.300s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 58,
+              "end_index": 60,
+              "text": "15",
+              "start_offset": "4.300s",
+              "end_offset": "4.600s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 60,
+              "end_index": 63,
+              "text": "六",
+              "start_offset": "4.600s",
+              "end_offset": "4.800s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 63,
+              "end_index": 66,
+              "text": "個",
+              "start_offset": "4.800s",
+              "end_offset": "5.100s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 66,
+              "end_index": 69,
+              "text": "熱",
+              "start_offset": "5.100s",
+              "end_offset": "5.300s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 69,
+              "end_index": 72,
+              "text": "詞",
+              "start_offset": "5.300s",
+              "end_offset": "5.600s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 72,
+              "end_index": 75,
+              "text": "需",
+              "start_offset": "5.600s",
+              "end_offset": "5.900s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 75,
+              "end_index": 78,
+              "text": "要",
+              "start_offset": "5.900s",
+              "end_offset": "6.100s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 78,
+              "end_index": 81,
+              "text": "識",
+              "start_offset": "6.100s",
+              "end_offset": "6.200s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 81,
+              "end_index": 87,
+              "text": "別。",
+              "start_offset": "6.200s",
+              "end_offset": "6.600s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 88,
+              "end_index": 94,
+              "text": "Please",
+              "start_offset": "7.500s",
+              "end_offset": "7.800s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 95,
+              "end_index": 99,
+              "text": "open",
+              "start_offset": "7.800s",
+              "end_offset": "8s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 100,
+              "end_index": 103,
+              "text": "the",
+              "start_offset": "8s",
+              "end_offset": "8.100s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 104,
+              "end_index": 108,
+              "text": "Cuba",
+              "start_offset": "8.100s",
+              "end_offset": "8.500s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 109,
+              "end_index": 118,
+              "text": "dashboard",
+              "start_offset": "8.800s",
+              "end_offset": "9.400s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 119,
+              "end_index": 122,
+              "text": "and",
+              "start_offset": "9.400s",
+              "end_offset": "9.600s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 123,
+              "end_index": 128,
+              "text": "check",
+              "start_offset": "9.600s",
+              "end_offset": "9.900s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 129,
+              "end_index": 132,
+              "text": "the",
+              "start_offset": "9.900s",
+              "end_offset": "10s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 133,
+              "end_index": 136,
+              "text": "big",
+              "start_offset": "10s",
+              "end_offset": "10.300s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 137,
+              "end_index": 142,
+              "text": "query",
+              "start_offset": "10.300s",
+              "end_offset": "10.600s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 143,
+              "end_index": 146,
+              "text": "job",
+              "start_offset": "10.600s",
+              "end_offset": "10.900s",
+              "type": "word_info"
+            },
+            {
+              "start_index": 147,
+              "end_index": 154,
+              "text": "status.",
+              "start_offset": "10.900s",
+              "end_offset": "11.500s",
+              "type": "word_info"
+            }
+          ],
+          "type": "text"
+        }
+      ],
+      "type": "model_output"
+    }
+  ],
+  "object": "interaction",
+  "model": "gemini-3.5-transcribe"
+}

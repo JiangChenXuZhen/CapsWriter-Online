@@ -1,0 +1,35 @@
+# 密钥与个人设置
+.env
+user_settings.json
+
+# 运行产物：日记、录音、日志、用量统计
+logs/
+usage/
+history/
+aliyun_vocab.json
+dist_stage/
+20[0-9][0-9]/
+*.mp3
+*.opus
+*.wav
+!scripts/samples/*.wav
+!tests/fixtures/*.wav
+
+# 开发用的 Jupyter notebook（不是运行必需的）
+*.ipynb
+.ipynb_checkpoints/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# 打包与发布产物
+build/
+dist/
+runtime/
+*.spec
+*.bak
+CapsWriter-Online-*.zip
+SHA256SUMS.txt

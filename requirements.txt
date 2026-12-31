@@ -1,0 +1,41 @@
+# CapsWriter Online —— 纯在线版依赖（Windows 10/11，Python 3.12+）
+# 云端识别：阿里云百炼走 websockets（实时）+ httpx（热词表）；Gemini 走 google-genai
+websockets>=14.0
+google-genai>=2.0
+httpx[http2]>=0.28
+python-dotenv>=1.0
+
+# 录音与重采样（重采样用 numpy 自己实现，不再依赖 scipy，启动快约 1.5 秒）
+sounddevice>=0.5
+numpy>=2.0
+soundfile>=0.13
+
+# 快捷键 / 输出 / 窗口检测
+keyboard>=0.13.5
+pynput>=1.7
+pyclip>=0.7
+pywin32>=306
+psutil>=5.9
+
+# 图形界面（tkinter 随 Python 自带；sv-ttk 是 Win11 风格主题）/ 托盘 / Toast / 控制台
+sv-ttk>=2.6
+pystray>=0.19
+Pillow>=10.0
+rich>=13.0
+colorama>=0.4
+markdown>=3.5
+tkhtmlview>=0.3
+
+# 热词（音素 RAG 必需）
+pypinyin>=0.50
+rapidfuzz>=3.0
+watchdog>=4.0
+
+# 字幕
+srt>=3.5
+typer>=0.12
+
+# LLM 角色
+openai>=1.0
+ollama>=0.3
+requests>=2.31

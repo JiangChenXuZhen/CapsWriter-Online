@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest>=8.0
+pytest-asyncio>=0.23
+pyinstaller>=6.0
+scipy>=1.13          # 只用来在测试里核对自己写的重采样滤波器（运行时不需要）
