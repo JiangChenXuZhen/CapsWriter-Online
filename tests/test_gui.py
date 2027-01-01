@@ -605,7 +605,7 @@ def test_usage_page_shows_limit_reported_by_the_cloud_after_clear(window):
 
 # ---------------------------------------------------------------- 界面风格
 
-@pytest.mark.parametrize('mode', ['auto', 'm3-light', 'm3-dark', 'native', 'dark', 'modern', 'nonsense'])
+@pytest.mark.parametrize('mode', ['auto', 'winui3-light', 'winui3-dark', 'm3-auto', 'm3-light', 'm3-dark', 'native', 'dark', 'modern', 'nonsense'])
 def test_every_theme_mode_provides_the_custom_styles_the_pages_use(window, mode):
     """页面里用到的 Card.TFrame / Accent.TButton 在每种风格下都必须存在，否则建页面就会抛 TclError
 
@@ -623,8 +623,9 @@ def test_every_theme_mode_provides_the_custom_styles_the_pages_use(window, mode)
         card.destroy()
         button.destroy()
         assert theme.s(10) >= 10
-        assert palette.dark == (mode in ('dark', 'm3-dark')) or mode == 'modern'    # modern 的深浅跟系统，其余由风格决定
-        assert (palette.kind == 'm3') == (mode in ('auto', 'm3-light', 'm3-dark'))
+        assert palette.dark == (mode in ('dark', 'winui3-dark', 'm3-dark')) or mode == 'modern'    # modern 的深浅跟系统，其余由风格决定
+        assert (palette.kind == 'winui3') == (mode in ('auto', 'winui3-light', 'winui3-dark'))
+        assert (palette.kind == 'm3') == (mode in ('m3-auto', 'm3-light', 'm3-dark'))
     finally:
         theme.apply(root, dark=False, mode='native')       # 还原成模块级窗口在用的风格
 
@@ -654,6 +655,63 @@ def test_dark_theme_colors_are_readable():
                 (ui['check_border'], p.bg), (ui['check_mark'], ui['check_on']), (ui['check_on'], p.bg)]
     for fg, bg in graphics:
         assert _contrast(fg, bg) >= 3.0, f'图形 {fg} 在 {bg} 上对比度不够：{_contrast(fg, bg):.2f}'
+
+
+@pytest.mark.parametrize('dark', [False, True])
+def test_winui3_theme_colors_are_readable(dark):
+    """WinUI 3（Fluent 2）浅/深色配色：正文/按钮/选中行 ≥ 4.5，图形/输入框边 ≥ 3，且 on_select != field 防 recolor 覆盖"""
+    from core.client.gui.theme import WINUI3_DARK, WINUI3_LIGHT, WINUI3_UI
+    p, ui = (WINUI3_DARK if dark else WINUI3_LIGHT), WINUI3_UI[dark]
+    assert p.kind == 'winui3'
+    assert p.on_select.lower() != p.field.lower()
+    text_on = [
+        (p.text, p.bg), (p.muted, p.bg), (p.ok, p.bg), (p.warn, p.bg), (p.bad, p.bg), (ui['accent'], p.bg),
+        (p.text, p.field), (p.muted, p.field), (p.text, ui['surface']), (p.text, ui['surface_hover']),
+        (p.text, ui['tab_selected']), (p.on_select, p.select),
+        (ui['on_primary'], ui['accent']), (ui['on_primary'], ui['accent_hover']), (ui['on_primary'], ui['accent_pressed']),
+    ]
+    for fg, bg in text_on:
+        assert _contrast(fg, bg) >= 4.5, f'WinUI 3 文字 {fg} 压在 {bg} 上对比度不够：{_contrast(fg, bg):.2f}'
+    graphics = [
+        (p.accent, p.bg), (p.accent2, p.bg),
+        (ui['outline'], p.bg), (ui['outline'], p.field), (p.muted, p.bg),
+    ]
+    for fg, bg in graphics:
+        assert _contrast(fg, bg) >= 3.0, f'WinUI 3 图形 {fg} 在 {bg} 上对比度不够：{_contrast(fg, bg):.2f}'
+
+
+def test_winui3_theme_applies_its_own_ttk_themes_and_switches_cleanly(window):
+    """WinUI 3 浅 / 深各是一个独立 clam 子主题；与 M3 / 经典暗色来回切换互不污染布局"""
+    from tkinter import ttk
+    from core.client.gui import theme
+    style = ttk.Style(window.root)
+    try:
+        for mode, dark in (('winui3-light', False), ('winui3-dark', True), ('winui3-light', False)):
+            palette = theme.apply(window.root, mode=mode)
+            assert palette.kind == 'winui3' and palette.dark == dark
+            assert style.theme_use() == mode
+            assert 'Win3Btn.bg' in str(style.layout('TButton'))
+            assert 'Win3Accent.bg' in str(style.layout('Accent.TButton'))
+            assert 'Win3Tab.bg' in str(style.layout('TNotebook.Tab'))
+            assert 'Win3Field.field' in str(style.layout('TCombobox'))
+            assert 'Win3List.field' in str(style.layout('Treeview'))
+            assert 'Win3Card.border' in str(style.layout('Card.TFrame'))
+            assert 'Win3Check.indicator' in str(style.layout('TCheckbutton'))
+            assert style.lookup('TFrame', 'background') == palette.bg
+            assert theme.muted() == palette.muted
+            pump(window)
+            for page in window._pages.values():
+                if hasattr(page, 'refresh'):
+                    page.refresh()
+            pump(window)
+        # 切到 M3 再切到经典暗色，互不残留元素
+        m3_pal = theme.apply(window.root, mode='m3-light')
+        assert m3_pal.kind == 'm3' and 'M3Filled.bg' in str(style.layout('Accent.TButton'))
+        assert 'Win3' not in str(style.layout('TButton'))
+        theme.apply(window.root, mode='dark')
+        assert style.theme_use() == 'clam' and 'Win3' not in str(style.layout('TButton'))
+    finally:
+        theme.apply(window.root, dark=False, mode='native')
 
 
 @pytest.mark.parametrize('dark', [False, True])
@@ -781,6 +839,9 @@ def test_key_dialog_uses_themed_buttons_and_dark_background(window, monkeypatch)
 def test_theme_setting_is_validated_and_defaults_to_auto(restore_theme):
     from core.client import settings
     assert settings.DEFAULTS['gui_theme'] == 'auto'
+    assert settings.apply({'gui_theme': 'winui3-light'}) == {'gui_theme': 'winui3-light'}
+    assert settings.apply({'gui_theme': 'winui3-dark'}) == {'gui_theme': 'winui3-dark'}
+    assert settings.apply({'gui_theme': 'm3-auto'}) == {'gui_theme': 'm3-auto'}
     assert settings.apply({'gui_theme': 'native'}) == {'gui_theme': 'native'}
     assert settings.apply({'gui_theme': 'modern'}) == {'gui_theme': 'modern'}
     assert settings.apply({'gui_theme': 'dark'}) == {'gui_theme': 'dark'}
@@ -835,12 +896,22 @@ def test_explicit_dark_is_not_overridden_by_system_and_auto_follows_changes(wind
         window._theme_checked = 0
         window._tick()
         assert window.palette.dark
+
+        # auto 默认跟随系统深浅色使用 WinUI 3
         window.apply_theme('auto')
-        assert not window.palette.dark
+        assert not window.palette.dark and window.palette.kind == 'winui3'
         monkeypatch.setattr(theme, 'system_prefers_dark', lambda: True)
         window._theme_checked = 0
         window._tick()
-        assert window.palette.dark
+        assert window.palette.dark and window.palette.kind == 'winui3'
+
+        # m3-auto 跟随系统深浅色使用 Material 3 Expressive
+        window.apply_theme('m3-auto')
+        assert window.palette.dark and window.palette.kind == 'm3'
+        monkeypatch.setattr(theme, 'system_prefers_dark', lambda: False)
+        window._theme_checked = 0
+        window._tick()
+        assert not window.palette.dark and window.palette.kind == 'm3'
     finally:
         window.apply_theme('native')
 

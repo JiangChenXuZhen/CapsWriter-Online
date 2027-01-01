@@ -35,7 +35,7 @@ _CHOICES = {
     'stt_backend': ('live', 'sync'),
     'transcribe_mode': ('smart', 'verbatim'),
     'caption_mode': ('off', 'status', 'live'),
-    'gui_theme': ('auto', 'm3-light', 'm3-dark', 'native', 'dark', 'modern'),
+    'gui_theme': ('auto', 'winui3-light', 'winui3-dark', 'm3-auto', 'm3-light', 'm3-dark', 'native', 'dark', 'modern'),
     'audio_archive_format': ('opus', 'mp3', 'wav'),
     'log_level': ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'),      # 不放进界面，需要时改 user_settings.json
 }

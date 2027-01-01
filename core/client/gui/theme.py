@@ -3,13 +3,16 @@
 界面主题
 
 风格（config_client.gui_theme）：
-  auto      跟随系统（默认）：Material 3 Expressive，Windows 的「应用模式」是深色就用 m3-dark，否则用 m3-light。
-  m3-light  Material 3 Expressive 浅色：M3 基线色板（和图标同一个主色），胶囊按钮（按下时圆角收紧）、胶囊标签页指示器、
-  m3-dark   大圆角输入框 / 列表 / 卡片。基于 clam，只有按钮、标签页、输入框等少量小图，按 DPI 现画，切页和 dark 一样快。
-  native    Windows 原生控件（ttk 的 vista 主题）。绘制由系统完成，切换页面几十毫秒、随 DPI 自动清晰；只有浅色。
-  dark      经典暗色。用 ttk 的 clam 主题（纯矢量绘制、不用位图）+ 自己配的深色样式，和 native 一样快；标题栏也跟着变暗。
-  modern    Sun Valley（sv_ttk，Win11 风格，跟随系统深浅色）。好看，但它用位图元素绘制，在没有 GPU 加速的
-            环境（虚拟机、远程桌面）里切一页要 0.3~0.7 秒，所以不是默认。
+  auto          跟随系统（默认）：WinUI 3（Windows 11 Fluent Design 2），Windows 的「应用模式」是深色就用 winui3-dark，否则用 winui3-light。
+  winui3-light  WinUI 3（Fluent 2）浅色：Windows 11 浅灰底色 + 纯白控件 + 强调蓝 #005FB8、小圆角微立体按钮、底部指示条标签页、
+  winui3-dark   极细胶囊滚动条与一体标题栏。基于 clam + 预合成不透明 9 宫格，切页极快，无虚拟机卡顿。
+  m3-auto       Material 3 Expressive 跟随系统深浅色（深色→m3-dark，浅色→m3-light）。
+  m3-light      Material 3 Expressive 浅色：M3 基线色板（和图标同一个主色），胶囊按钮（按下时圆角收紧）、胶囊标签页指示器、
+  m3-dark       大圆角输入框 / 列表 / 卡片。基于 clam，按 DPI 现画，切页和 dark 一样快。
+  native        Windows 原生控件（ttk 的 vista 主题）。绘制由系统完成，切换页面几十毫秒、随 DPI 自动清晰；只有浅色。
+  dark          经典暗色。用 ttk 的 clam 主题（纯矢量绘制、不用位图）+ 自己配的深色样式，和 native 一样快；标题栏也跟着变暗。
+  modern        Sun Valley（sv_ttk，Win11 风格，跟随系统深浅色）。好看，但它用位图元素绘制，在没有 GPU 加速的
+                环境（虚拟机、远程桌面）里切一页要 0.3~0.7 秒，所以不是默认。
 
 自绘的仪表条 / 柱状图用这里的调色板。
 """
@@ -30,7 +33,8 @@ STRETCH_PAD = 256                   # M3 可拉伸图（卡片 / 列表 / 输入
 FONT_FAMILY = 'Microsoft YaHei UI'      # 中文字形统一用雅黑，避免 Segoe UI 回退时字重不一
 
 THEME_NATIVE, THEME_MODERN, THEME_DARK, THEME_AUTO = 'native', 'modern', 'dark', 'auto'
-THEME_M3_LIGHT, THEME_M3_DARK = 'm3-light', 'm3-dark'
+THEME_WINUI3_LIGHT, THEME_WINUI3_DARK = 'winui3-light', 'winui3-dark'
+THEME_M3_AUTO, THEME_M3_LIGHT, THEME_M3_DARK = 'm3-auto', 'm3-light', 'm3-dark'
 _keep: list = []                    # 需要常驻的 Font 对象
 _current: 'Palette | None' = None   # 最近一次 apply() 返回的调色板（给 muted() / 对话框用）
 
@@ -50,12 +54,40 @@ class Palette:
     select: str = '#0078d7'      # 选中行 / 下拉列表选中项的底
     on_select: str = '#ffffff'
     field: str = '#ffffff'       # 输入框、列表的底（放在 on_select 后面：两者同色时 recolor 按 field 换）
-    kind: str = 'classic'        # 'classic'（native / dark / modern）或 'm3'
+    kind: str = 'classic'        # 'classic'（native / dark / modern）/'m3'/'winui3'
 
 
 LIGHT = Palette(False, '#fafafa', '#1b1b1b', '#6b7280', '#e5e7eb', '#2563eb', '#10b981', '#16a34a', '#d97706', '#dc2626')
 DARK = Palette(True, '#1c1c1c', '#f3f4f6', '#9ca3af', '#3a3a3a', '#60a5fa', '#34d399', '#4ade80', '#fbbf24', '#f87171',
                select='#2f5d9e', field='#262626')
+
+# WinUI 3（Windows 11 Fluent Design 2）色板：遵循 Win11 浅/深层次与强调蓝，确保 WCAG 对比度
+WINUI3_LIGHT = Palette(
+    False, '#f3f3f3', '#1a1a1a', '#5f5f5f', '#e0e0e0', '#005fb8', '#008272', '#0f7b0f', '#9d5d00', '#c42b1c',
+    select='#e5f1fb', on_select='#1a1a1a', field='#ffffff', kind='winui3',
+)
+WINUI3_DARK = Palette(
+    True, '#202020', '#f3f3f3', '#c5c5c5', '#3a3a3a', '#60cdff', '#34d399', '#6ccb5f', '#f6c445', '#ff99a4',
+    select='#293b4d', on_select='#ffffff', field='#2d2d2d', kind='winui3',
+)
+WINUI3_UI = {
+    False: {
+        'surface': '#fbfbfb', 'surface_hover': '#f6f6f6', 'surface_pressed': '#efefef',
+        'border': '#e5e5e5', 'border_strong': '#d1d1d1', 'border_bottom': '#bdbdbd',
+        'outline': '#767676',
+        'accent': '#005fb8', 'accent_hover': '#196ebf', 'accent_pressed': '#004f9a', 'on_primary': '#ffffff',
+        'tab_selected': '#ffffff', 'tab_hover': '#eaeaea',
+        'disabled_text': '#8a8a8a', 'disabled_fill': '#ececec',
+    },
+    True: {
+        'surface': '#2d2d2d', 'surface_hover': '#353535', 'surface_pressed': '#272727',
+        'border': '#3a3a3a', 'border_strong': '#454545', 'border_bottom': '#545454',
+        'outline': '#8d8d8d',
+        'accent': '#60cdff', 'accent_hover': '#4cc2f7', 'accent_pressed': '#3bb3ea', 'on_primary': '#000000',
+        'tab_selected': '#2d2d2d', 'tab_hover': '#292929',
+        'disabled_text': '#7a7a7a', 'disabled_fill': '#262626',
+    },
+}
 
 # Material 3 基线色板（主色 #6750A4，和图标一致）。Live 用青色而不是三级色：三级色和主色明暗太接近，堆叠柱分不清
 M3_LIGHT = Palette(False, '#fef7ff', '#1d1b20', '#49454f', '#e8def8', '#6750a4', '#00696f', '#386a20', '#8a5100', '#b3261e',
@@ -116,9 +148,17 @@ def apply(root: tk.Tk, dark: bool | None = None, mode: str = THEME_NATIVE) -> Pa
     """给根窗口套主题，返回自绘控件用的调色板；不认识的值都按 native 处理"""
     global SCALE, _current
     SCALE = max(1.0, root.winfo_fpixels('1i') / 96.0)
-    if mode == THEME_AUTO:      # dark 参数给定时按它（测试 / 截图用），否则看系统
+    if mode == THEME_AUTO:      # dark 参数给定时按它（测试 / 截图用），否则跟随系统深浅色使用 WinUI 3
+        mode = THEME_WINUI3_DARK if (system_prefers_dark() if dark is None else dark) else THEME_WINUI3_LIGHT
+    elif mode == THEME_M3_AUTO:
         mode = THEME_M3_DARK if (system_prefers_dark() if dark is None else dark) else THEME_M3_LIGHT
     palette = None
+    if mode in (THEME_WINUI3_LIGHT, THEME_WINUI3_DARK):
+        try:
+            palette = _apply_winui3(root, mode == THEME_WINUI3_DARK)
+        except Exception as e:      # 没有 PIL 等：退回经典的同深浅风格
+            logger.warning(f"WinUI 3 主题不可用，改用经典风格: {e}")
+            mode = THEME_DARK if mode == THEME_WINUI3_DARK else THEME_NATIVE
     if mode in (THEME_M3_LIGHT, THEME_M3_DARK):
         try:
             palette = _apply_m3(root, mode == THEME_M3_DARK)
@@ -201,9 +241,9 @@ def current() -> Palette:
 
 
 def muted(pal: 'Palette | None' = None) -> str:
-    """次要文字的颜色：经典浅色沿用 Tk 的 gray50，深色底换成对比度够的浅灰（gray50 在深底上只有约 4:1），M3 用 on-surface-variant"""
+    """次要文字的颜色：经典浅色沿用 Tk 的 gray50，深色底及 M3/WinUI 3 使用调色板里的次要文字色"""
     pal = pal or current()
-    return pal.muted if pal.dark or pal.kind == 'm3' else 'gray50'
+    return pal.muted if pal.dark or pal.kind in ('m3', 'winui3') else 'gray50'
 
 
 def _colorref(color: str) -> int:
@@ -214,12 +254,13 @@ def _colorref(color: str) -> int:
 def set_dark_titlebar(win: tk.Misc, on: bool = True) -> bool:
     """
     让 Windows 的标题栏跟着变暗（Win10 1809+ / Win11，64 位安全 HWND）；老系统或失败时返回 False。
-    M3 风格下在 Win11 上还把标题栏染成页面底色，窗口看起来是一整块；其他风格恢复系统默认色。
+    WinUI 3 与 M3 风格在 Win11 上还把标题栏染成页面底色，窗口看起来是一整块；其他风格恢复系统默认色。
     """
     from .win32_utils import apply_dark_titlebar
     pal = current()
-    caption_color = _colorref(pal.bg) if pal.kind == 'm3' else 0xFFFFFFFF
-    text_color = _colorref(pal.text) if pal.kind == 'm3' else 0xFFFFFFFF
+    unified = pal.kind in ('m3', 'winui3')
+    caption_color = _colorref(pal.bg) if unified else 0xFFFFFFFF
+    text_color = _colorref(pal.text) if unified else 0xFFFFFFFF
     return apply_dark_titlebar(win, dark=on, caption_color=caption_color, text_color=text_color)
 
 
@@ -285,7 +326,7 @@ def _apply_native(root: tk.Tk) -> Palette:
     return Palette(**{**LIGHT.__dict__, 'bg': bg, 'text': '#1b1b1b'})
 
 
-def _checkbutton(root: tk.Tk, style: ttk.Style, name: str, colors: dict, size: int = 15) -> None:
+def _checkbutton(root: tk.Tk, style: ttk.Style, name: str, colors: dict, size: int = 15, radius: int = 3) -> None:
     """
     按 DPI 画的复选框：clam 自带的方块固定 10 像素、不随 DPI 放大，高分屏上只剩一个看不清的小点，
     所以改成 4 张小图（没选 / 选中 / 两者的禁用态）。PIL 不可用时保留 clam 自带的。
@@ -305,7 +346,7 @@ def _checkbutton(root: tk.Tk, style: ttk.Style, name: str, colors: dict, size: i
         border = ui['disabled'] if disabled else (ui['check_on'] if checked else ui['check_border'])
         img = Image.new('RGBA', ((box + gap) * k, box * k), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
-        r, w = 3 * k, max(1, round(1.5 * k))
+        r, w = max(2, s(radius)) * k, max(1, round(1.5 * k))
         if checked:
             d.rounded_rectangle([0, 0, box * k - 1, box * k - 1], radius=r, fill=border)
             mark = ui['surface_lo'] if disabled else ui['check_mark']
@@ -440,6 +481,270 @@ def _shape(root: tk.Misc, w: int, h: int, radius: int, fill: str, outline: str |
     photo = ImageTk.PhotoImage(img, master=root)
     _keep.append(photo)             # PhotoImage 被回收后图就没了
     return photo
+
+
+def _winui3_tab_img(
+    root: tk.Misc,
+    w: int,
+    h: int,
+    radius: int,
+    fill: str,
+    *,
+    outline: str | None = None,
+    indicator: str | None = None,
+    inset: int = 0,
+):
+    """WinUI 3 清爽标签页小图：预合成不透明，选中态底部带圆角 Fluent 强调色指示条"""
+    from PIL import Image, ImageDraw, ImageTk
+    k = 4
+    img = Image.new('RGBA', (w * k, h * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    x0, y0 = inset * k, inset * k
+    x1, y1 = (w - inset) * k - 1, (h - inset) * k - 1
+    d.rounded_rectangle([x0, y0, x1, y1], radius=radius * k, fill=fill,
+                        outline=outline, width=max(1, s(1)) * k if outline else 0)
+    if indicator:
+        bar_h = max(2, s(3)) * k
+        pad_x = max(s(10), radius + s(4)) * k
+        bx0 = min(x0 + pad_x, (x0 + x1) // 2 - k)
+        bx1 = max(x1 - pad_x, (x0 + x1) // 2 + k)
+        by1 = y1 - max(1, s(1)) * k
+        by0 = max(y0, by1 - bar_h)
+        d.rounded_rectangle([bx0, by0, bx1, by1], radius=bar_h // 2, fill=indicator)
+    img = img.resize((w, h), Image.Resampling.LANCZOS)
+    if _backdrop:
+        base = Image.new('RGBA', (w, h), _backdrop)
+        base.alpha_composite(img)
+        img = base.convert('RGB')
+    photo = ImageTk.PhotoImage(img, master=root)
+    _keep.append(photo)
+    return photo
+
+
+def _winui3_control_img(
+    root: tk.Misc,
+    w: int,
+    h: int,
+    radius: int,
+    fill: str,
+    outline: str | None = None,
+    *,
+    width: int = 1,
+    inset: int = 0,
+    bottom_accent: str | None = None,
+    ring: str | None = None,
+):
+    """WinUI 3 小圆角微立体控件小图（按钮/输入框），可选底部微立体线或键盘焦点环"""
+    from PIL import Image, ImageDraw, ImageTk
+    k = 4
+    img = Image.new('RGBA', (w * k, h * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    if ring:
+        d.rounded_rectangle([0, 0, w * k - 1, h * k - 1], radius=(radius + inset) * k,
+                            outline=ring, width=max(1, s(2)) * k)
+    x0, y0 = inset * k, inset * k
+    x1, y1 = (w - inset) * k - 1, (h - inset) * k - 1
+    d.rounded_rectangle([x0, y0, x1, y1], radius=radius * k, fill=fill,
+                        outline=outline, width=max(1, width) * k if outline else 0)
+    if bottom_accent:
+        line_h = max(1, s(1)) * k
+        pad_x = max(2, radius) * k
+        if x1 - pad_x > x0 + pad_x:
+            d.rectangle([x0 + pad_x, y1 - line_h + 1, x1 - pad_x, y1], fill=bottom_accent)
+    img = img.resize((w, h), Image.Resampling.LANCZOS)
+    if _backdrop:
+        base = Image.new('RGBA', (w, h), _backdrop)
+        base.alpha_composite(img)
+        img = base.convert('RGB')
+    photo = ImageTk.PhotoImage(img, master=root)
+    _keep.append(photo)
+    return photo
+
+
+def _apply_winui3(root: tk.Tk, dark: bool) -> Palette:
+    """
+    WinUI 3（Windows 11 Fluent Design 2）：浅色 / 深色各建独立 clam 子主题，
+    预合成不透明 9 宫格 + STRETCH_PAD 拉伸加速，首次绘制快、切页零卡顿。
+    """
+    import PIL  # noqa: F401  没装就让 apply() 退回经典风格
+    style = ttk.Style(root)
+    name = THEME_WINUI3_DARK if dark else THEME_WINUI3_LIGHT
+    fresh = name not in style.theme_names()
+    if fresh:
+        style.theme_create(name, parent='clam')
+    style.theme_use(name)
+    body = _base_fonts(root)
+    pal = WINUI3_DARK if dark else WINUI3_LIGHT
+    if fresh:
+        global _backdrop
+        _backdrop = pal.bg
+        try:
+            _build_winui3(root, style, pal, WINUI3_UI[dark], body)
+        finally:
+            _backdrop = None
+    return pal
+
+
+def _build_winui3(root: tk.Tk, style: ttk.Style, pal: Palette, ui: dict, body: tkfont.Font) -> None:
+    bg, text, muted_, field = pal.bg, pal.text, pal.muted, pal.field
+    off_text, off_fill = ui['disabled_text'], ui['disabled_fill']
+    _keep.append(font(root, 10, bold=True))
+    bold = _keep[-1]
+    g = STRETCH_PAD
+
+    def flat(color: str) -> dict:
+        return {'background': color, 'lightcolor': color, 'darkcolor': color}
+
+    style.configure('.', background=bg, foreground=text, fieldbackground=field, troughcolor=bg,
+                    bordercolor=ui['border'], lightcolor=bg, darkcolor=bg, insertcolor=text,
+                    focuscolor=ui['accent'], selectbackground=pal.select, selectforeground=pal.on_select)
+    style.map('.', foreground=[('disabled', off_text)])
+    style.configure('TSeparator', background=ui['border'])
+
+    # 1. 按钮：WinUI 3 4~5px 小圆角微立体细描边（普通按钮 Control Fill + 强调按钮实心 Accent）
+    bh, br, bi = s(36), s(5), s(2)
+    bw = 2 * (br + bi) + s(16) + g
+    b_border = br + bi + s(2)
+
+    def std_btn(fill: str, outline: str, bottom: str | None = None, ring: str | None = None):
+        return _winui3_control_img(root, bw, bh, br, fill, outline, width=s(1), inset=bi,
+                                   bottom_accent=bottom, ring=ring)
+
+    def acc_btn(fill: str, ring: str | None = None):
+        return _winui3_control_img(root, bw, bh, br, fill, None, inset=bi, ring=ring)
+
+    style.element_create(
+        'Win3Btn.bg', 'image',
+        std_btn(ui['surface'], ui['border_strong'], ui['border_bottom']),
+        ('disabled', std_btn(off_fill, ui['border'])),
+        ('pressed', std_btn(ui['surface_pressed'], ui['border_strong'])),
+        ('active', std_btn(ui['surface_hover'], ui['border_strong'], ui['border_bottom'])),
+        ('focus', std_btn(ui['surface'], ui['border_strong'], ui['border_bottom'], ring=ui['accent'])),
+        border=(b_border, br + bi + 1), padding=0, sticky='nsew', width=2 * b_border + s(8), height=bh,
+    )
+    style.layout('TButton', [('Win3Btn.bg', {'sticky': 'nswe', 'children': [
+        ('Button.padding', {'sticky': 'nswe', 'children': [('Button.label', {'sticky': 'nswe'})]})]})])
+    style.configure('TButton', foreground=text, padding=(s(14), s(4)), anchor='center')
+    style.map('TButton', foreground=[('disabled', off_text)])
+
+    style.element_create(
+        'Win3Accent.bg', 'image',
+        acc_btn(ui['accent']),
+        ('disabled', std_btn(off_fill, ui['border'])),
+        ('pressed', acc_btn(ui['accent_pressed'])),
+        ('active', acc_btn(ui['accent_hover'])),
+        ('focus', acc_btn(ui['accent'], ring=text)),
+        border=(b_border, br + bi + 1), padding=0, sticky='nsew', width=2 * b_border + s(8), height=bh,
+    )
+    style.layout('Accent.TButton', [('Win3Accent.bg', {'sticky': 'nswe', 'children': [
+        ('Button.padding', {'sticky': 'nswe', 'children': [('Button.label', {'sticky': 'nswe'})]})]})])
+    style.configure('Accent.TButton', foreground=ui['on_primary'], font=bold, padding=(s(14), s(4)), anchor='center')
+    style.map('Accent.TButton', foreground=[('disabled', off_text)])
+
+    # 2. 标签页：清爽 WinUI 3 风格（选中态微亮底 + 底部圆角强调蓝指示条，无 M3 大胶囊）
+    th, tr, ti = s(36), s(5), s(2)
+    t_border = max(s(14), tr + ti + s(6))
+
+    def tab_img(fill: str, outline: str | None = None, indicator: str | None = None):
+        return _winui3_tab_img(root, 2 * t_border + g, th, tr, fill, outline=outline, indicator=indicator, inset=ti)
+
+    style.element_create(
+        'Win3Tab.bg', 'image',
+        tab_img(bg),
+        ('selected', 'active', tab_img(ui['tab_selected'], outline=ui['border'], indicator=ui['accent'])),
+        ('selected', tab_img(ui['tab_selected'], outline=ui['border'], indicator=ui['accent'])),
+        ('active', tab_img(ui['tab_hover'])),
+        border=(t_border, tr + ti + s(3)), padding=0, sticky='nsew', width=2 * t_border + s(8), height=th,
+    )
+    style.layout('TNotebook.Tab', [('Win3Tab.bg', {'sticky': 'nswe', 'children': [
+        ('Notebook.padding', {'side': 'top', 'sticky': 'nswe', 'children': [
+            ('Notebook.label', {'side': 'top', 'sticky': ''})]})]})])
+    style.configure('TNotebook', **flat(bg), bordercolor=bg, tabmargins=(s(4), s(2), s(4), s(6)))
+    style.configure('TNotebook.Tab', **flat(bg), bordercolor=bg, foreground=muted_, padding=(s(16), s(6)))
+    style.map('TNotebook.Tab', foreground=[('selected', text), ('active', text)],
+              padding=[('selected', (s(16), s(6)))], expand=[('selected', (0, 0, 0, 0))])
+
+    # 3. 输入框 / 下拉框：5px 小圆角，默认细描边 + 底线，聚焦时 2px Accent 强调边框
+    fr = s(5)
+
+    def field_box(fill: str, outline: str, width: int, bottom: str | None = None):
+        return _winui3_control_img(root, 2 * fr + s(8) + g, 2 * fr + s(8) + g, fr, fill, outline,
+                                   width=width, bottom_accent=bottom)
+
+    style.element_create(
+        'Win3Field.field', 'image',
+        field_box(field, ui['border_strong'], s(1), bottom=ui['outline']),
+        ('disabled', field_box(off_fill, ui['border'], s(1))),
+        ('focus', field_box(field, ui['accent'], s(2))),
+        ('hover', field_box(ui['surface_hover'] if not pal.dark else field, ui['outline'], s(1), bottom=ui['outline'])),
+        border=fr + s(2), padding=(s(8), s(4)), sticky='nsew', width=2 * fr + s(8), height=2 * fr + s(8),
+    )
+    for name, element in (('TEntry', 'Entry.field'), ('TSpinbox', 'Spinbox.field')):
+        style.layout(name, _swap(style.layout(name), element, 'Win3Field.field'))
+    style.layout('TCombobox', [('Win3Field.field', {'sticky': 'nswe', 'children': [
+        ('Combobox.downarrow', {'side': 'right', 'sticky': 'ns'}),
+        ('Combobox.padding', {'expand': '1', 'sticky': 'nswe', 'children': [('Combobox.textarea', {'sticky': 'nswe'})]})]})])
+    for name in ('TEntry', 'TSpinbox', 'TCombobox'):
+        style.configure(name, **flat(field), fieldbackground=field, foreground=text, bordercolor=field, insertcolor=text,
+                        arrowcolor=muted_, arrowsize=s(13), padding=(s(2), s(4)))
+        style.map(name, foreground=[('disabled', off_text)], arrowcolor=[('disabled', off_text), ('active', text)],
+                  background=[('active', field), ('pressed', field)], fieldbackground=[('readonly', field)],
+                  selectbackground=[('readonly', field)], selectforeground=[('readonly', text)])
+    root.option_add('*TCombobox*Listbox.relief', 'flat')
+
+    # 4. 列表（Treeview）：6px 小圆角容器，清爽平直表头
+    lr = s(6)
+
+    def box(fill: str, outline: str, width: int, r: int):
+        return _shape(root, 2 * r + 2 + g, 2 * r + 2 + g, r, fill, outline=outline, width=width)
+
+    style.element_create(
+        'Win3List.field', 'image',
+        box(field, ui['border'], s(1), lr),
+        ('focus', box(field, ui['outline'], s(1), lr)),
+        border=lr, padding=s(5), sticky='nsew', width=2 * lr + 2, height=2 * lr + 2,
+    )
+    style.layout('Treeview', _swap(style.layout('Treeview'), 'Treeview.field', 'Win3List.field'))
+    style.configure('Treeview', **flat(field), fieldbackground=field, foreground=text, bordercolor=field,
+                    rowheight=body.metrics('linespace') + s(11))
+    style.map('Treeview', background=[('selected', pal.select)], foreground=[('selected', pal.on_select)])
+    style.configure('Treeview.Heading', **flat(field), foreground=muted_, bordercolor=field, relief='flat', padding=(s(6), s(6)))
+    style.map('Treeview.Heading', background=[('active', ui['tab_hover'])],
+              lightcolor=[('active', ui['tab_hover'])], darkcolor=[('active', ui['tab_hover'])])
+
+    # 5. 卡片 / 分组框：8px 圆角细描边（LabelFrame 标题使用强调色）
+    cr = s(8)
+    card = box(bg, ui['border'], s(1), cr)
+    style.element_create('Win3Card.border', 'image', card, border=cr, padding=s(2), sticky='nsew',
+                         width=2 * cr + 2, height=2 * cr + 2)
+    style.layout('Card.TFrame', [('Win3Card.border', {'sticky': 'nswe'})])
+    style.layout('TLabelframe', [('Win3Card.border', {'sticky': 'nswe'})])
+    style.configure('TLabelframe', background=bg, labelmargins=(s(12), 0, s(12), s(4)))
+    style.configure('TLabelframe.Label', background=bg, foreground=ui['accent'], font=bold)
+
+    # 6. 复选框：4px 圆角 WinUI 3 方框与清晰对勾
+    _checkbutton(
+        root, style, 'Win3Check',
+        {'check_border': ui['outline'], 'check_on': ui['accent'], 'check_mark': ui['on_primary'],
+         'field': field, 'disabled': off_text, 'surface_lo': off_fill},
+        size=16, radius=4,
+    )
+    style.configure('TCheckbutton', background=bg, foreground=text)
+    style.map('TCheckbutton', background=[('active', bg)], foreground=[('disabled', off_text)])
+
+    # 7. 滚动条：极细 Win11 胶囊滑块，无箭头
+    ts, sti = s(10), s(3)
+
+    def thumb(fill: str):
+        return _shape(root, ts + g, ts + g, max(2, (ts - 2 * sti) // 2), fill, inset=sti)
+
+    thumbs = (thumb(ui['outline']), ('pressed', thumb(text)), ('active', thumb(muted_)))
+    for orient, sticky in (('Vertical', 'ns'), ('Horizontal', 'ew')):
+        style.element_create(f'{orient}.Scrollbar.thumb', 'image', *thumbs, border=max(2, ts // 2 - 1), padding=0,
+                             sticky='nsew', width=ts, height=ts)
+        style.layout(f'{orient}.TScrollbar', [(f'{orient}.Scrollbar.trough', {'sticky': sticky, 'children': [
+            (f'{orient}.Scrollbar.thumb', {'expand': '1', 'sticky': 'nswe'})]})])
+        style.configure(f'{orient}.TScrollbar', **flat(bg), troughcolor=bg, bordercolor=bg, gripcount=0)
 
 
 def _apply_m3(root: tk.Tk, dark: bool) -> Palette:

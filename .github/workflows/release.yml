@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional override version string (e.g. 3.2.0); defaults to config_client.__version__'
+        description: 'Optional override version string (e.g. 1.0.0); defaults to config_client.__version__'
         required: false
         default: ''
 

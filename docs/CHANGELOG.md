@@ -1,5 +1,18 @@
 # 更新日志
 
+## v1.0.0
+
+自本版本起，CapsWriter Online 启用独立语义化版本号 **`1.0.0`**（独立于上游 CapsWriter-Offline 的 2.x/3.x 版本序列），作为公开开源发布基线：
+
+- **默认主题升级为 WinUI 3（Windows 11 Fluent Design 2）**：`gui_theme = 'auto'` 默认采用原生高性能 WinUI 3 浅/深色跟随系统主题（基于 `clam` + 预合成不透明 9 宫格，切页极快、无虚拟机卡顿，带 Win11 一体标题栏），同时完整保留 **Material 3 Expressive**（`m3-auto` / `m3-light` / `m3-dark`）、经典浅色/暗色与 Sun Valley 供设置页一键切换。
+- **历史页「识别失败一键手动救回（重新 ASR）」**：支持对任意包含合法本地录音的历史记录一键后台直调当前 STT `sync` 后端重新识别，复用 ITN / 繁简 / 音素热词 / 正则后处理链路，原地更新记录并自动复制到剪贴板，内置防重复点击、数字静音二次确认与音频白名单校验，不产生 `.srt`/`.txt`/`.json` 散文件。
+- **全量 P0 / P1 安全与稳定性加固（5 Critical + 14 High 清零）**：
+  - 单实例命名管道移除 `pickle` 改用 JSON + 会话随机令牌，LLM 角色脚本改用安全 AST 解析替代动态 `__import__`，UDP 控制新增 HMAC-SHA256 鉴权、防重放与 Windows `SO_EXCLUSIVEADDRUSE`；
+  - 音频支持多采样率协商、任意常见采样率至 16k 流式抗混叠重采样、溢出限频告警与蓝牙友好按需开麦开关，PortAudio 异常断流改为后台防抖退避恢复；
+  - Win32 低级键鼠钩子非阻塞 FIFO 卸载、全锁键恢复与单击模式状态机修复，剪贴板统一互斥锁与 Win32 多格式无损恢复、终端窗口跳过自动 `Ctrl+C`；
+  - SQLite 共享单例 + WAL + 分批导入与历史页后台异步刷新，云端保活指数退避与鉴权失败暂停，LLM 全局日志脱敏、合理超时与取消修复，64 位安全 Win32 `HWND`/`HRGN` 封装与 `pystray` 线程安全加固。
+- **开源发布与供应链透明（MIT）**：支持 GitHub Actions Build/Sign 双 Job 隔离构建、离线 `pytest` 门禁、Windows PE 版本元信息嵌入、`SHA256SUMS.txt` 与 GitHub Artifact Attestations（SLSA v1）构建溯源验证。
+
 ## 2026-11-05
 
 - **界面换成 Material 3 Expressive，并作为默认**（`gui_theme = 'auto'` 现在是 M3、跟随系统深浅色；另有 `m3-light` / `m3-dark` 固定深浅）：M3 基线色板（主色和图标一致），胶囊按钮按下时圆角收紧，标签页用胶囊指示器，输入框 / 下拉框 / 列表 / 卡片 / 分组框改成大圆角，滚动条是没有箭头的细胶囊，仪表条是带间隙和终点圆点的 M3 进度条，Win11 上标题栏染成页面底色。浅 / 深各是一个以 clam 为父的 ttk 主题，图元素第一次进入时按 DPI 画好，之后切换只是换主题，速度同原生控件；没装 PIL 时退回经典风格。原来的浅色 / 暗色改名「经典浅色 / 经典暗色」，仍可在设置里选。

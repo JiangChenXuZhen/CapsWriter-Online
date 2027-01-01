@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 # 版本信息
-__version__ = '3.2-online'
+__version__ = '1.0.0'
 
 # 项目运行根目录（打包版以 exe 所在目录为准，源码版以本文件所在目录为准）
 if getattr(sys, 'frozen', False):
@@ -53,7 +53,7 @@ class ClientConfig:
     monthly_budget_usd = 0                  # 每月预算（美元）；> 0 时额度页显示预算进度条，0 为不设
 
     # ===== 界面 =====
-    gui_theme = 'auto'                      # 界面风格：'auto' Material 3 Expressive、跟随系统深浅色（默认）/ 'm3-light' / 'm3-dark' 固定 M3 浅色 / 深色 / 'native' 经典 Windows 原生控件（浅色）/ 'dark' 经典暗色 / 'modern' Sun Valley（跟随系统深浅色，但在虚拟机 / 无 GPU 加速时切页有 0.3~0.7 秒延迟）
+    gui_theme = 'auto'                      # 界面风格：'auto' WinUI 3（Fluent 2）跟随系统深浅色（默认）/ 'winui3-light' / 'winui3-dark' / 'm3-auto' / 'm3-light' / 'm3-dark' Material 3 Expressive / 'native' 经典浅色 / 'dark' 经典暗色 / 'modern' Sun Valley
     caption_mode = 'status'                 # 按住说话时屏幕下方的提示条：'off' 不显示 / 'status' 显示「正在听… / 识别中…」/ 'live' 另外边说边显示实时字幕（Live 模式）
     gui_start_minimized = False             # 启动时直接最小化到托盘（开机自启会自动带 --minimized）
     gui_close_to_tray = True                # 点窗口右上角 × 时最小化到托盘而不是退出

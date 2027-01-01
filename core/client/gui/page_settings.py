@@ -50,9 +50,17 @@ BACKEND_KEYS = ('stt_provider', 'stt_backend', 'aliyun_model', 'aliyun_region', 
 BACKENDS = {'live': 'Live 流式（边说边传，延迟最低，推荐）', 'sync': '整段识别（松手后整段上传）'}
 CAPTIONS = {'off': '不显示', 'status': '显示状态（● 正在听… / 识别中…）',
             'live': '显示状态，并边说边显示实时字幕（仅 Live 模式）'}
-THEMES = {'auto': 'Material 3 Expressive · 跟随系统深浅色（推荐）', 'm3-light': 'Material 3 Expressive · 浅色',
-          'm3-dark': 'Material 3 Expressive · 深色', 'native': '经典浅色（Windows 原生控件）', 'dark': '经典暗色',
-          'modern': 'Sun Valley（跟随系统深浅色，但在虚拟机里较慢）'}
+THEMES = {
+    'auto': 'WinUI 3（Fluent 2）· 跟随系统深浅色（推荐）',
+    'winui3-light': 'WinUI 3（Fluent 2）· 浅色',
+    'winui3-dark': 'WinUI 3（Fluent 2）· 深色',
+    'm3-auto': 'Material 3 Expressive · 跟随系统深浅色',
+    'm3-light': 'Material 3 Expressive · 浅色',
+    'm3-dark': 'Material 3 Expressive · 深色',
+    'native': '经典浅色（Windows 原生控件）',
+    'dark': '经典暗色',
+    'modern': 'Sun Valley（跟随系统深浅色，但在虚拟机里较慢）',
+}
 MODES = {'smart': '智能整理（去语气词、规范数字）', 'verbatim': '逐字转写（原样保留）'}
 ARCHIVE_FORMATS = {'opus': 'Opus · 高压缩语音（24 kbps，推荐）', 'mp3': 'MP3 · 兼容旧播放器（64 kbps）', 'wav': 'WAV · 不压缩'}
 

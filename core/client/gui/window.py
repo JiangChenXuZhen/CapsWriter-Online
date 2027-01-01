@@ -73,7 +73,7 @@ class MainWindow:
         self.root.withdraw()     # 主题及控件完成后再显示，避免初始白色窗口闪一下
         self.palette = theme.apply(self.root, dark, self._theme_mode)
         self.root.title(f'CapsWriter Online {__version__}')
-        if self.palette.dark or self.palette.kind == 'm3':       # M3 浅色也要：标题栏染成页面底色
+        if self.palette.dark or self.palette.kind in ('m3', 'winui3'):       # WinUI 3 / M3 浅色也要：标题栏染成页面底色
             theme.set_dark_titlebar(self.root, self.palette.dark)
         self._set_icon()
         scale = self.root.winfo_fpixels('1i') / 96.0
@@ -327,7 +327,7 @@ class MainWindow:
         if self._quitting:
             return
         try:
-            if self._theme_mode in (theme.THEME_AUTO, theme.THEME_MODERN) and time.monotonic() - self._theme_checked >= 5:
+            if self._theme_mode in (theme.THEME_AUTO, theme.THEME_M3_AUTO, theme.THEME_MODERN) and time.monotonic() - self._theme_checked >= 5:
                 self._theme_checked = time.monotonic()
                 if theme.system_prefers_dark() != self.palette.dark:
                     self.apply_theme(self._theme_mode)
