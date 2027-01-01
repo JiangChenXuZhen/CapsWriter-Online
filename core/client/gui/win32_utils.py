@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from pathlib import Path
 import sys
-from typing import Optional
+from typing import Optional, Tuple, Union
 
 from .. import logger
 
@@ -22,6 +23,17 @@ SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+
+WM_GETICON = 0x007F
+WM_SETICON = 0x0080
+ICON_SMALL = 0
+ICON_BIG = 1
+IMAGE_ICON = 1
+LR_LOADFROMFILE = 0x0010
+SM_CXICON = 11
+SM_CYICON = 12
+SM_CXSMICON = 49
+SM_CYSMICON = 50
 
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
@@ -60,6 +72,31 @@ def _configure_win32_apis():
 
         user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
         user32.SetWindowRgn.restype = ctypes.c_int
+
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+
+        user32.SendMessageW.argtypes = [
+            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+
+        user32.DestroyIcon.argtypes = [wintypes.HICON]
+        user32.DestroyIcon.restype = wintypes.BOOL
+
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
+
+        if hasattr(user32, 'GetDpiForWindow'):
+            user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+            user32.GetDpiForWindow.restype = wintypes.UINT
+
+        if hasattr(user32, 'GetSystemMetricsForDpi'):
+            user32.GetSystemMetricsForDpi.argtypes = [ctypes.c_int, wintypes.UINT]
+            user32.GetSystemMetricsForDpi.restype = ctypes.c_int
 
         gdi32.CreateRoundRectRgn.argtypes = [
             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
@@ -163,3 +200,86 @@ def apply_dark_titlebar(
     except Exception as e:  # noqa: BLE001
         logger.debug(f"设置暗色标题栏失败: {e}")
     return False
+
+
+def _window_icon_sizes(user32, hwnd: int) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+    """按窗口当前 DPI 计算任务栏/Alt-Tab（ICON_BIG）与标题栏（ICON_SMALL）目标像素尺寸"""
+    dpi = 96
+    if hasattr(user32, 'GetDpiForWindow'):
+        try:
+            got = int(user32.GetDpiForWindow(hwnd) or 0)
+            if got > 0:
+                dpi = got
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _metric(index: int, fallback: int) -> int:
+        val = 0
+        if hasattr(user32, 'GetSystemMetricsForDpi'):
+            try:
+                val = int(user32.GetSystemMetricsForDpi(index, dpi) or 0)
+            except Exception:  # noqa: BLE001
+                val = 0
+        if val <= 0:
+            try:
+                val = int(user32.GetSystemMetrics(index) or 0)
+            except Exception:  # noqa: BLE001
+                val = 0
+        return val if val > 0 else fallback
+
+    cx_big = max(32, _metric(SM_CXICON, 32))
+    cy_big = max(32, _metric(SM_CYICON, 32))
+    cx_small = max(16, _metric(SM_CXSMICON, 16))
+    cy_small = max(16, _metric(SM_CYSMICON, 16))
+    return (cx_big, cy_big), (cx_small, cy_small)
+
+
+def destroy_icon(hicon: Optional[int]) -> bool:
+    """安全释放 LoadImageW 创建的 HICON 句柄（幂等）"""
+    if not hicon or sys.platform != 'win32':
+        return False
+    try:
+        user32, _, _ = _configure_win32_apis()
+        if user32 is None:
+            return False
+        return bool(user32.DestroyIcon(int(hicon)))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"释放 HICON 失败: {e}")
+        return False
+
+
+def set_window_icons(widget, ico_path: Union[str, Path]) -> Tuple[Optional[int], Optional[int]]:
+    """
+    按窗口 DPI 从 .ico 加载高清 ICON_BIG（任务栏 / Alt-Tab）与 ICON_SMALL（标题栏），
+    并通过 64 位安全的 WM_SETICON 设置到 Tk 顶层 HWND。
+    返回 (hicon_big, hicon_small)，调用方负责在窗口销毁或替换后调用 destroy_icon() 释放。
+    """
+    path = Path(ico_path)
+    if sys.platform != 'win32' or not path.is_file():
+        return None, None
+    h_big: Optional[int] = None
+    h_small: Optional[int] = None
+    try:
+        user32, _, _ = _configure_win32_apis()
+        if user32 is None:
+            return None, None
+        widget.update_idletasks()
+        hwnd = get_window_hwnd(widget)
+        if not hwnd:
+            return None, None
+        (cx_big, cy_big), (cx_small, cy_small) = _window_icon_sizes(user32, hwnd)
+        ico_str = str(path.resolve())
+        raw_big = user32.LoadImageW(None, ico_str, IMAGE_ICON, cx_big, cy_big, LR_LOADFROMFILE)
+        raw_small = user32.LoadImageW(None, ico_str, IMAGE_ICON, cx_small, cy_small, LR_LOADFROMFILE)
+        h_big = int(raw_big) if raw_big else None
+        h_small = int(raw_small) if raw_small else None
+        if h_big:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, ctypes.c_ssize_t(h_big).value)
+        if h_small:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, ctypes.c_ssize_t(h_small).value)
+        return h_big, h_small
+    except Exception as e:  # noqa: BLE001
+        destroy_icon(h_big)
+        destroy_icon(h_small)
+        logger.debug(f"设置窗口高清图标失败: {e}")
+        return None, None

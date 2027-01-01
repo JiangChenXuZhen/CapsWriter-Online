@@ -164,13 +164,27 @@ def _create_icon(icon_path: Optional[str] = None):
     """
     from PIL import Image, ImageDraw
     
-    # 如果图标文件存在，直接加载
+    # 如果图标文件存在，直接加载（多尺寸 ICO 优先精确命中 64x64 或更大帧，避免小图放大变糊）
     if icon_path and os.path.exists(icon_path):
         try:
-            image = Image.open(icon_path)
-            if image.mode != 'RGBA':
-                image = image.convert('RGBA')
-            return image.resize((64, 64), Image.Resampling.LANCZOS)
+            target = 64
+            with Image.open(icon_path) as image:
+                ico = getattr(image, 'ico', None)
+                sizes = list(image.info.get('sizes') or [])
+                if ico is not None and sizes:
+                    if (target, target) in sizes:
+                        chosen = (target, target)
+                    else:
+                        ge = [s for s in sizes if s[0] >= target and s[1] >= target]
+                        chosen = min(ge, key=lambda s: s[0] * s[1]) if ge else max(sizes, key=lambda s: s[0] * s[1])
+                    picked = ico.getimage(chosen)
+                else:
+                    picked = image.copy()
+            if picked.mode != 'RGBA':
+                picked = picked.convert('RGBA')
+            if picked.size != (target, target):
+                picked = picked.resize((target, target), Image.Resampling.LANCZOS)
+            return picked
         except Exception:
             pass  # 加载失败则使用动态生成
 

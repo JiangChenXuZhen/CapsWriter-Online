@@ -1,5 +1,13 @@
 # 更新日志
 
+## v1.0.1
+
+- **修复 Windows 11 高 DPI 任务栏与标题栏图标模糊**：
+  - 根因：`assets/icon.ico` 全帧采用 PNG 压缩且 `16×16` 排在首位，导致 Tk 8.6 `iconbitmap(default=...)` 退化为拉伸 `16×16` 帧，且窗口缺少按 DPI 设置的 `WM_SETICON`。
+  - 升级 `scripts/make_icon.py`：`256px` 以下帧改写标准 32-bit BGRA DIB（含 1-bit AND mask），`256px` 保留 PNG 压缩，并重新生成 `assets/icon.ico` / `icon.png` / `icon_preview.png`。
+  - 在 `core/client/gui/win32_utils.py` 新增 64 位安全的 `set_window_icons()` 与 `destroy_icon()`，按窗口 DPI（`GetDpiForWindow` / `GetSystemMetricsForDpi`）通过 `LoadImageW` + `WM_SETICON` 加载并设置高清 `ICON_BIG`（任务栏 / Alt-Tab）与 `ICON_SMALL`（标题栏）。
+  - 升级 `MainWindow._set_icon()`（多分辨率 `iconphoto` 供子窗口继承 + Win32 高清图标，并在 `_reveal()` 后刷新防止被 Tk 覆写，于 `close()` 完整释放 `HICON` 杜绝句柄泄漏），并优化 `core/ui/tray.py::_create_icon()` 优先精确选取 64×64 帧、避免小图放大。
+
 ## v1.0.0
 
 自本版本起，CapsWriter Online 启用独立语义化版本号 **`1.0.0`**（独立于上游 CapsWriter-Offline 的 2.x/3.x 版本序列），作为公开开源发布基线：

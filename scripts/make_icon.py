@@ -252,13 +252,45 @@ def render(size: int, glyph: str = DEFAULT_GLYPH) -> Image.Image:
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
+def _encode_dib_entry(im: Image.Image) -> bytes:
+    """将 <256px 图像编码为标准 32-bit BGRA DIB（BITMAPINFOHEADER + 底向上 XOR + 1-bit AND mask）"""
+    rgba = im.convert('RGBA')
+    w, h = rgba.size
+    raw = rgba.tobytes('raw', 'BGRA')
+    stride = w * 4
+    xor_rows = b''.join(raw[y * stride:(y + 1) * stride] for y in range(h - 1, -1, -1))
+    and_row_bytes = ((w + 31) // 32) * 4
+    alpha = rgba.getchannel('A').tobytes()
+    and_rows = bytearray()
+    for y in range(h - 1, -1, -1):
+        row = bytearray(and_row_bytes)
+        base = y * w
+        for x in range(w):
+            if alpha[base + x] == 0:
+                row[x >> 3] |= (0x80 >> (x & 7))
+        and_rows.extend(row)
+    bih = struct.pack(
+        '<IiiHHIIiiII',
+        40, w, h * 2, 1, 32, 0, len(xor_rows) + len(and_rows), 0, 0, 0, 0,
+    )
+    return bih + xor_rows + bytes(and_rows)
+
+
 def write_ico(path: Path, images: list[Image.Image]) -> None:
-    """写 ICO：每个尺寸一张独立渲染的图（PNG 压缩，Windows Vista 以上都支持）"""
+    """
+    写 ICO：每个尺寸一张独立渲染的图。
+    256px 及以上保留 PNG 压缩；256px 以下写标准 32-bit BGRA DIB（含 AND mask），
+    确保 Windows Shell、LoadImageW 与 Tk 8.6 iconbitmap 均能精确命中对应 DPI 帧而不退化拉伸 16px。
+    """
     blobs = []
     for im in images:
-        buf = io.BytesIO()
-        im.save(buf, format='PNG', optimize=True)
-        blobs.append(buf.getvalue())
+        w, h = im.size
+        if w >= 256 or h >= 256:
+            buf = io.BytesIO()
+            im.convert('RGBA').save(buf, format='PNG', optimize=True)
+            blobs.append(buf.getvalue())
+        else:
+            blobs.append(_encode_dib_entry(im))
     header = struct.pack('<HHH', 0, 1, len(images))
     offset = 6 + 16 * len(images)
     entries = b''

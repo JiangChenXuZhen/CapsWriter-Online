@@ -75,6 +75,8 @@ class MainWindow:
         self.root.title(f'CapsWriter Online {__version__}')
         if self.palette.dark or self.palette.kind in ('m3', 'winui3'):       # WinUI 3 / M3 浅色也要：标题栏染成页面底色
             theme.set_dark_titlebar(self.root, self.palette.dark)
+        self._icon_photos: list = []
+        self._win_icons: tuple[Optional[int], Optional[int]] = (None, None)
         self._set_icon()
         scale = self.root.winfo_fpixels('1i') / 96.0
         # 默认 940x760（逻辑像素），屏幕放不下时收缩；内容比窗口高的页面（额度 / 设置）自带滚动条
@@ -121,12 +123,69 @@ class MainWindow:
     # ------------------------------------------------------------------
 
     def _set_icon(self) -> None:
-        icon = self.base_dir / 'assets' / 'icon.ico'
-        if icon.exists():
+        """设置高清多分辨率窗口图标：iconphoto 供子窗口继承，Win32 WM_SETICON 按窗口 DPI 供任务栏/标题栏使用"""
+        icon_ico = self.base_dir / 'assets' / 'icon.ico'
+        icon_png = self.base_dir / 'assets' / 'icon.png'
+        photos = self._load_icon_photos(icon_ico, icon_png)
+        if photos:
             try:
-                self.root.iconbitmap(default=str(icon))
+                self.root.iconphoto(True, *photos)
+                self._icon_photos = photos
             except tk.TclError:
                 pass
+        elif icon_ico.is_file():
+            try:
+                self.root.iconbitmap(default=str(icon_ico))
+            except tk.TclError:
+                pass
+        self._apply_win32_icons()
+
+    def _load_icon_photos(self, icon_ico: Path, icon_png: Path) -> list:
+        """从 icon.ico（优先原生各尺寸帧）或 icon.png 构建多分辨率 PhotoImage 列表"""
+        target_sizes = (256, 64, 48, 32, 24, 16)
+        photos = []
+        try:
+            from PIL import Image, ImageTk
+            if icon_ico.is_file():
+                with Image.open(icon_ico) as im:
+                    ico = getattr(im, 'ico', None)
+                    avail = set(im.info.get('sizes') or [])
+                    if ico is not None and avail:
+                        for sz in target_sizes:
+                            if (sz, sz) in avail:
+                                frame = ico.getimage((sz, sz)).convert('RGBA')
+                                photos.append(ImageTk.PhotoImage(frame, master=self.root))
+            if not photos and icon_png.is_file():
+                with Image.open(icon_png) as src:
+                    base = src.convert('RGBA')
+                    for sz in target_sizes:
+                        resized = base if base.size == (sz, sz) else base.resize((sz, sz), Image.Resampling.LANCZOS)
+                        photos.append(ImageTk.PhotoImage(resized, master=self.root))
+        except Exception as e:      # noqa: BLE001
+            logger.debug(f"加载多分辨率 iconphoto 失败，回退默认加载: {e}")
+        return photos
+
+    def _apply_win32_icons(self) -> None:
+        """通过 64 位安全 LoadImageW + WM_SETICON 为主窗口设置按 DPI 匹配的高清大/小图标"""
+        icon_ico = self.base_dir / 'assets' / 'icon.ico'
+        if not icon_ico.is_file():
+            return
+        from .win32_utils import destroy_icon, set_window_icons
+        new_big, new_small = set_window_icons(self.root, icon_ico)
+        if new_big or new_small:
+            old_big, old_small = self._win_icons
+            self._win_icons = (new_big, new_small)
+            destroy_icon(old_big)
+            destroy_icon(old_small)
+
+    def _destroy_win32_icons(self) -> None:
+        """释放托管的 Win32 HICON 句柄（幂等）"""
+        old_big, old_small = getattr(self, '_win_icons', (None, None))
+        self._win_icons = (None, None)
+        if old_big or old_small:
+            from .win32_utils import destroy_icon
+            destroy_icon(old_big)
+            destroy_icon(old_small)
 
     def _build(self) -> None:
         head = ttk.Frame(self.root, padding=(s(18), s(12), s(18), s(0)))
@@ -410,6 +469,8 @@ class MainWindow:
             root.deiconify()
             root.update_idletasks()
             root.update()
+            # 显示后再按实际显示器 DPI 刷新一次 Win32 图标，防止 deiconify 过程中被 Tk 覆写
+            self._apply_win32_icons()
         finally:
             try:
                 root.attributes('-alpha', 1.0)
@@ -446,5 +507,7 @@ class MainWindow:
             self.root.destroy()
         except tk.TclError:
             pass
+        self._destroy_win32_icons()
+        self._icon_photos = []
         # 立刻在 UI 主线程回收带循环引用的 Tk 封装对象，防止后续后台线程触发 GC 时引发 Tcl_AsyncDelete 崩溃
         gc.collect()

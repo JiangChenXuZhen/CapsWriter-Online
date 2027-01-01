@@ -1260,3 +1260,173 @@ def test_onboarding_walks_three_steps_saves_provider_and_key(window, monkeypatch
             dlg.destroy()
         except tk.TclError:
             pass
+
+
+# ---------------------------------------------------------------- HiDPI 图标与 Win32 HICON
+
+def test_icon_ico_contains_dib_low_res_and_png_256_frames(tmp_path):
+    """验证 assets/icon.ico 含多尺寸帧（<256 为标准 32-bit DIB 含 AND mask，256 为 PNG）且托盘不放大 16px 小图"""
+    import struct
+    from PIL import Image
+    from core.ui.tray import _create_icon
+    from scripts.make_icon import write_ico
+
+    ico_path = Path(__file__).resolve().parents[1] / 'assets' / 'icon.ico'
+    assert ico_path.is_file()
+    data = ico_path.read_bytes()
+    rsv, typ, count = struct.unpack_from('<HHH', data, 0)
+    assert (rsv, typ) == (0, 1) and count >= 8
+
+    found_sizes = set()
+    for i in range(count):
+        w, h, _cc, _res, _planes, bpp, size, offset = struct.unpack_from('<BBBBHHII', data, 6 + i * 16)
+        w, h = w or 256, h or 256
+        found_sizes.add(w)
+        assert w == h and bpp == 32 and size > 0
+        payload = data[offset:offset + size]
+        if w >= 256:
+            assert payload.startswith(b'\x89PNG\r\n\x1a\n')
+        else:
+            bi_size, bi_w, bi_h, bi_planes, bi_bpp, bi_comp = struct.unpack_from('<IiiHHI', payload, 0)
+            assert (bi_size, bi_w, bi_h, bi_planes, bi_bpp, bi_comp) == (40, w, h * 2, 1, 32, 0)
+
+    for required in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256):
+        assert required in found_sizes
+
+    # 真实 icon.ico 加载到托盘为 64x64 RGBA
+    tray_img = _create_icon(str(ico_path))
+    assert tray_img.size == (64, 64) and tray_img.mode == 'RGBA'
+
+    # 合成 16px(红) + 64px(绿) 的多帧 ICO，确认 _create_icon 命中 64px 帧而非放大 16px
+    synth = tmp_path / 'synth.ico'
+    write_ico(synth, [
+        Image.new('RGBA', (16, 16), (220, 20, 20, 255)),
+        Image.new('RGBA', (64, 64), (20, 180, 40, 255)),
+    ])
+    picked = _create_icon(str(synth))
+    assert picked.size == (64, 64)
+    r, g, b, a = picked.getpixel((32, 32))
+    assert g > 150 and r < 60 and a == 255
+
+
+def test_win32_utils_declares_64bit_icon_api_signatures(tmp_path):
+    """验证 win32_utils 显式声明 64 位安全的图标相关 Win32 API 签名且空句柄/缺文件安全返回"""
+    import ctypes
+    from ctypes import wintypes
+    import sys
+    from core.client.gui import win32_utils as w32
+
+    assert w32.destroy_icon(None) is False
+    assert w32.destroy_icon(0) is False
+    assert w32.set_window_icons(None, tmp_path / 'missing.ico') == (None, None)
+
+    if sys.platform != 'win32':
+        pytest.skip('仅在 Windows 验证 Win32 API 签名')
+
+    user32, _, _ = w32._configure_win32_apis()
+    assert user32 is not None
+    assert user32.LoadImageW.argtypes == [
+        wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    ]
+    assert user32.LoadImageW.restype == wintypes.HANDLE
+    assert user32.SendMessageW.argtypes == [
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+    ]
+    assert user32.SendMessageW.restype == ctypes.c_ssize_t
+    assert user32.DestroyIcon.argtypes == [wintypes.HICON]
+    assert user32.DestroyIcon.restype == wintypes.BOOL
+    if hasattr(user32, 'GetDpiForWindow'):
+        assert user32.GetDpiForWindow.argtypes == [wintypes.HWND]
+        assert user32.GetDpiForWindow.restype == wintypes.UINT
+    if hasattr(user32, 'GetSystemMetricsForDpi'):
+        assert user32.GetSystemMetricsForDpi.argtypes == [ctypes.c_int, wintypes.UINT]
+        assert user32.GetSystemMetricsForDpi.restype == ctypes.c_int
+
+
+def test_main_window_sets_hidpi_win32_icon_and_releases_on_close(tmp_path):
+    """验证 MainWindow 设置高清 ICON_BIG (>=32px) 在 _reveal 后保持有效，且 close() 完整释放 HICON"""
+    import ctypes
+    from ctypes import wintypes
+    import shutil
+    import sys
+    from core.client.gui import win32_utils as w32
+    from core.client.gui.window import MainWindow
+
+    src_assets = Path(__file__).resolve().parents[1] / 'assets'
+    dst_assets = tmp_path / 'assets'
+    dst_assets.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_assets / 'icon.ico', dst_assets / 'icon.ico')
+    if (src_assets / 'icon.png').is_file():
+        shutil.copy2(src_assets / 'icon.png', dst_assets / 'icon.png')
+
+    try:
+        win = MainWindow(tmp_path, FakeController(), use_tray=False, dark=False)
+    except tk.TclError as e:
+        pytest.skip(f'没有可用的图形环境: {e}')
+
+    saved_handles = (None, None)
+    try:
+        assert len(win._icon_photos) >= 4
+        if sys.platform == 'win32':
+            class ICONINFO(ctypes.Structure):
+                _fields_ = [
+                    ('fIcon', wintypes.BOOL), ('xHotspot', wintypes.DWORD), ('yHotspot', wintypes.DWORD),
+                    ('hbmMask', wintypes.HBITMAP), ('hbmColor', wintypes.HBITMAP),
+                ]
+
+            class BITMAP(ctypes.Structure):
+                _fields_ = [
+                    ('bmType', wintypes.LONG), ('bmWidth', wintypes.LONG), ('bmHeight', wintypes.LONG),
+                    ('bmWidthBytes', wintypes.LONG), ('bmPlanes', wintypes.WORD), ('bmBitsPixel', wintypes.WORD),
+                    ('bmBits', wintypes.LPVOID),
+                ]
+
+            user32 = ctypes.windll.user32
+            gdi32 = ctypes.windll.gdi32
+            user32.GetIconInfo.argtypes = [wintypes.HICON, ctypes.POINTER(ICONINFO)]
+            user32.GetIconInfo.restype = wintypes.BOOL
+            gdi32.GetObjectW.argtypes = [wintypes.HGDIOBJ, ctypes.c_int, wintypes.LPVOID]
+            gdi32.GetObjectW.restype = ctypes.c_int
+
+            def _icon_dims(hicon: int):
+                ii = ICONINFO()
+                if not hicon or not user32.GetIconInfo(hicon, ctypes.byref(ii)):
+                    return None
+                try:
+                    bm = BITMAP()
+                    assert gdi32.GetObjectW(ii.hbmColor, ctypes.sizeof(bm), ctypes.byref(bm)) > 0
+                    return bm.bmWidth, bm.bmHeight
+                finally:
+                    if ii.hbmColor:
+                        gdi32.DeleteObject(ii.hbmColor)
+                    if ii.hbmMask:
+                        gdi32.DeleteObject(ii.hbmMask)
+
+            hwnd = w32.get_window_hwnd(win.root)
+            assert hwnd
+            big_init = user32.SendMessageW(hwnd, w32.WM_GETICON, w32.ICON_BIG, 0)
+            sm_init = user32.SendMessageW(hwnd, w32.WM_GETICON, w32.ICON_SMALL, 0)
+            assert big_init == win._win_icons[0] and sm_init == win._win_icons[1]
+            big_dims = _icon_dims(big_init)
+            sm_dims = _icon_dims(sm_init)
+            assert big_dims is not None and big_dims[0] >= 32 and big_dims[1] >= 32
+            assert sm_dims is not None and sm_dims[0] >= 16 and sm_dims[1] >= 16
+
+            win._reveal()
+            win.root.withdraw()
+            big_after = user32.SendMessageW(hwnd, w32.WM_GETICON, w32.ICON_BIG, 0)
+            big_after_dims = _icon_dims(big_after)
+            assert big_after == win._win_icons[0]
+            assert big_after_dims is not None and big_after_dims[0] >= 32 and big_after_dims[1] >= 32
+            saved_handles = win._win_icons
+    finally:
+        win.close()
+
+    assert win._win_icons == (None, None)
+    if sys.platform == 'win32':
+        for handle in saved_handles:
+            if handle:
+                ii = ICONINFO()
+                assert user32.GetIconInfo(handle, ctypes.byref(ii)) == 0
+

@@ -34,8 +34,8 @@ def test_gen_version_info_parsing_and_priority():
 
     # 1. 默认回退读取 config_client.py 的 __version__（忽略非标签型分支名如 main）
     ver, tup = gvi.resolve_version(None, config_path=SRC_ROOT / 'config_client.py', env={'GITHUB_REF_NAME': 'main'})
-    assert ver == '1.0.0'
-    assert tup == (1, 0, 0, 0)
+    assert ver == '1.0.1'
+    assert tup == (1, 0, 1, 0)
 
     # 2. 标签形态 GITHUB_REF_NAME 优先于 config_client.__version__
     ver2, tup2 = gvi.resolve_version(None, config_path=SRC_ROOT / 'config_client.py', env={'GITHUB_REF_NAME': 'v3.4.5'})
