@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 # 版本信息
-__version__ = '1.0.1'
+__version__ = '1.0.2'
 
 # 项目运行根目录（打包版以 exe 所在目录为准，源码版以本文件所在目录为准）
 if getattr(sys, 'frozen', False):
@@ -19,14 +19,14 @@ class ClientConfig:
 
     # ===== 阿里云百炼（stt_provider = 'aliyun'）=====
     # 实时识别走 WebSocket；stt_backend 同样适用：'live' 边说边传，'sync' 松手后一次性发出
-    aliyun_model = 'fun-asr-realtime'       # 模型 ID。可换成 'qwen-audio-3.1-asr-flash-streaming'（阿里新一代，数字 / 术语更准，协议相同）
+    aliyun_model = 'fun-asr-realtime'       # 模型 ID。可选 'fun-asr-realtime'（默认）、'qwen-audio-4-asr-streaming'（2026-12-30 新发布，国际站 $0.00005/秒、36000 秒免费额度）、'qwen-audio-3.1-asr-flash-streaming'
     aliyun_region = 'sg'                    # 'sg' 新加坡（国际站，dashscope-intl）或 'cn' 北京（国内站）；两个地域的 Key 不通用
     aliyun_workspace_id = ''                # 可选：业务空间 ID；填了就改用专属域名（也可用环境变量 DASHSCOPE_WORKSPACE_ID）
     aliyun_api_key_env = 'ALIYUN-APIKEY'    # API Key 环境变量名（界面里填的 Key 也写这个名字）
     aliyun_api_key_fallback_envs = ('DASHSCOPE_API_KEY',)   # 上面那个没有时，再依次找这些常见名字
     aliyun_max_sentence_silence = 0         # 断句静音阈值（毫秒，200~6000）；0 = 用服务端默认（Fun-ASR 1300）
-    aliyun_price_per_second = 0.00009       # 估算单价（美元 / 音频秒；以阿里云控制台为准）
-    aliyun_free_seconds = 0                 # 你的免费额度（音频秒）；> 0 时额度页显示剩余进度条，0 为不显示。以百炼控制台为准
+    aliyun_price_per_second = 0.00009       # 估算单价（美元 / 音频秒；保留默认 0.00009 时自动按模型取价：qwen-audio-4-asr-streaming 为 $0.00005/秒；改了则按自定义值算）
+    aliyun_free_seconds = 0                 # 你的免费额度（音频秒，qwen-audio-4-asr-streaming 通常为 36000）；> 0 时额度页显示剩余进度条，0 为不显示
 
     # ===== 云端识别（Gemini 3.5 Transcribe，stt_provider = 'gemini'）=====
     # 注意：免费层的数据可能被 Google 用于改进产品，听写个人内容建议在 AI Studio 绑定计费（Tier 1 起）
@@ -78,7 +78,7 @@ class ClientConfig:
 
     threshold    = 0.3          # 快捷键触发阈值（秒）
 
-    paste        = False        # 是否以写入剪切板然后模拟 Ctrl-V 粘贴的方式输出结果
+    paste        = True         # 默认以线程安全剪贴板粘贴上屏（整段瞬出且自动保护非文本剪贴板）；改为 False 则用批量 Unicode 模拟打字
     restore_clip = True         # 模拟粘贴后是否恢复剪贴板
     clipboard_restore_delay = 0.35  # 模拟粘贴后等待多久再恢复剪贴板（秒），防止慢应用误贴旧剪贴板内容
     paste_apps   = ['WeiXin.exe', 'Telegram.exe']  # 匹配时强制粘贴

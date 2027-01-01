@@ -199,24 +199,142 @@ class LinkLabel(ttk.Label):
             pass
 
 
+def _widget_path(widget) -> str:
+    """安全获取控件 Tcl 路径（兼容 Python 控件对象与原始 Tcl 字符串名）"""
+    if widget is None:
+        return ''
+    if isinstance(widget, str):
+        return widget
+    try:
+        return str(widget)
+    except Exception:  # noqa: BLE001
+        return ''
+
+
+def _is_combobox_popdown(widget) -> bool:
+    """判断事件目标是否属于 TCombobox 展开的下拉列表（popdown Listbox）"""
+    path = _widget_path(widget)
+    if '.popdown' in path:
+        return True
+    if isinstance(widget, tk.Listbox):
+        return True
+    return False
+
+
+def _resolve_widget(root: tk.Misc, widget):
+    """把 Tcl 路径或控件对象解析为最近的 Python 控件实例（处理 Tk 内部匿名子控件不抛异常）"""
+    if isinstance(widget, tk.Misc):
+        return widget
+    path = _widget_path(widget)
+    if not path or not path.startswith('.'):
+        return None
+    cur = path
+    while cur:
+        try:
+            return root.nametowidget(cur)
+        except (KeyError, tk.TclError):
+            dot = cur.rfind('.')
+            if dot <= 0:
+                return None
+            cur = cur[:dot]
+    return None
+
+
+def _find_scroll_page(root: tk.Misc, event, *, prefer_widget: bool = False) -> 'ScrollPage | None':
+    """按指针位置或事件源向上查找当前可见的外层 ScrollPage"""
+    target = None
+    ev_w = getattr(event, 'widget', None)
+    if prefer_widget and ev_w is not None:
+        if _is_combobox_popdown(ev_w):
+            return None
+        target = _resolve_widget(root, ev_w)
+    if target is None:
+        x_root = getattr(event, 'x_root', None)
+        y_root = getattr(event, 'y_root', None)
+        if isinstance(x_root, int) and isinstance(y_root, int):
+            try:
+                hit = root.winfo_containing(x_root, y_root)
+                if hit is not None:
+                    if _is_combobox_popdown(hit):
+                        return None
+                    target = _resolve_widget(root, hit)
+            except (KeyError, tk.TclError):
+                target = None
+    if target is None:
+        if _is_combobox_popdown(ev_w):
+            return None
+        target = _resolve_widget(root, ev_w)
+    try:
+        withdrawn = root.winfo_toplevel().state() == 'withdrawn'
+    except tk.TclError:
+        withdrawn = False
+    cur = target
+    while cur is not None:
+        if isinstance(cur, ScrollPage):
+            try:
+                if cur.winfo_ismapped() or (withdrawn and bool(cur.winfo_manager())):
+                    return cur
+            except tk.TclError:
+                return None
+        cur = getattr(cur, 'master', None)
+    return None
+
+
+def install_scroll_guards(root: tk.Misc) -> None:
+    """
+    全局安装滚轮防护（幂等）：
+    1. 拦截 TCombobox 默认滚轮切换行为：未展开时滚轮不改值，改为转发给外层 ScrollPage 滚动页面；
+       展开后的 popdown Listbox 保持自身正常滚轮滚动，不带动背景页面。
+    2. 统一在根窗口按指针归属分发滚轮至当前可见 ScrollPage，替代易互踩的全局 unbind_all('<MouseWheel>')。
+    """
+    top = root.winfo_toplevel()
+    if getattr(top, '_scroll_guards_installed', False):
+        return
+    top._scroll_guards_installed = True
+
+    def _on_combobox_wheel(event):
+        if _is_combobox_popdown(getattr(event, 'widget', None)):
+            return None
+        page = _find_scroll_page(top, event, prefer_widget=True)
+        if page is not None:
+            page.scroll_wheel(event)
+        return 'break'
+
+    def _on_global_wheel(event):
+        if _is_combobox_popdown(getattr(event, 'widget', None)):
+            return None
+        page = _find_scroll_page(top, event)
+        if page is not None:
+            page.scroll_wheel(event)
+        return None
+
+    top.bind_class('TCombobox', '<MouseWheel>', _on_combobox_wheel)
+    top.bind_all('<MouseWheel>', _on_global_wheel, add='+')
+
+
 class ScrollPage(ttk.Frame):
-    """可滚动的页面：窗口矮于内容时出现滚动条，滚轮可用。内容放进 .body"""
+    """可滚动的页面：窗口矮于内容时出现滚动条，按指针归属精确分发滚轮。内容放进 .body"""
 
     def __init__(self, master, palette: Palette, padding: int = 16):
         super().__init__(master)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
-        self._canvas = tk.Canvas(self, highlightthickness=0, bd=0, background=palette.bg)
+        self._canvas = tk.Canvas(self, highlightthickness=0, bd=0, background=palette.bg, yscrollincrement=s(12))
         self._vsb = ttk.Scrollbar(self, orient='vertical', command=self._canvas.yview)
-        self.body = ttk.Frame(self._canvas, padding=padding)
+        self.body = ttk.Frame(self._canvas, padding=(padding, padding, padding, padding + s(4)))
         self._win = self._canvas.create_window((0, 0), window=self.body, anchor='nw')
         self._canvas.configure(yscrollcommand=self._on_scroll)
-        self._canvas.grid(row=0, column=0, sticky='nsew')
-        self._vsb.grid(row=0, column=1, sticky='ns')
-        self.body.bind('<Configure>', lambda e: self._canvas.configure(scrollregion=self._canvas.bbox('all')))
+        # 上下留微小安全槽，避免滚屏时卡片圆角边框紧贴标签页边缘产生半截裁切感
+        self._canvas.grid(row=0, column=0, sticky='nsew', pady=(s(4), s(4)))
+        self._vsb.grid(row=0, column=1, sticky='ns', pady=(s(4), s(4)))
+        self.body.bind('<Configure>', lambda e: self._update_scrollregion())
         self._canvas.bind('<Configure>', lambda e: self._canvas.itemconfigure(self._win, width=e.width))
-        self.bind('<Enter>', lambda e: self.bind_all('<MouseWheel>', self._wheel))
-        self.bind('<Leave>', lambda e: self.unbind_all('<MouseWheel>'))
+        install_scroll_guards(self)
+
+    def _update_scrollregion(self) -> None:
+        bbox = self._canvas.bbox('all')
+        if bbox:
+            self._canvas.configure(scrollregion=(bbox[0], bbox[1], bbox[2], bbox[3] + s(4)))
 
     def _on_scroll(self, first, last) -> None:
         self._vsb.set(first, last)
@@ -225,9 +343,27 @@ class ScrollPage(ttk.Frame):
         else:
             self._vsb.grid()
 
-    def _wheel(self, event) -> None:
-        if self._vsb.winfo_ismapped():
-            self._canvas.yview_scroll(int(-event.delta / 120) * 3, 'units')
+    def can_scroll(self) -> bool:
+        try:
+            first, last = self._canvas.yview()
+            return self._vsb.winfo_ismapped() or not (first <= 0.0 and last >= 1.0)
+        except tk.TclError:
+            return False
+
+    def scroll_wheel(self, event) -> bool:
+        """响应滚轮事件；返回是否实际触发了滚动"""
+        if not self.can_scroll():
+            return False
+        delta = int(getattr(event, 'delta', 0) or 0)
+        if delta == 0:
+            return False
+        steps = int(-delta / 120) * 3
+        if steps == 0:
+            steps = -1 if delta > 0 else 1
+        self._canvas.yview_scroll(steps, 'units')
+        return True
+
+    _wheel = scroll_wheel
 
 
 class Gauge(tk.Canvas):

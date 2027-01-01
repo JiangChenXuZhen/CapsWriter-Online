@@ -33,7 +33,7 @@ from .page_overview import OverviewPage
 from .page_settings import SettingsPage
 from .page_usage import UsagePage
 from .tray import Tray
-from .widgets import config_if_changed, fmt_money
+from .widgets import config_if_changed, fmt_money, install_scroll_guards
 from ..usage import tracker
 
 TABS = (('overview', ' 概览 '), ('history', ' 历史 '), ('usage', ' 额度 '), ('files', ' 文件转录 '), ('settings', ' 设置 '), ('logs', ' 日志 '))
@@ -78,6 +78,7 @@ class MainWindow:
         self._icon_photos: list = []
         self._win_icons: tuple[Optional[int], Optional[int]] = (None, None)
         self._set_icon()
+        install_scroll_guards(self.root)
         scale = self.root.winfo_fpixels('1i') / 96.0
         # 默认 940x760（逻辑像素），屏幕放不下时收缩；内容比窗口高的页面（额度 / 设置）自带滚动条
         avail_h = self.root.winfo_screenheight() / scale - 90
@@ -247,7 +248,7 @@ class MainWindow:
         self.palette = theme.apply(self.root, mode=mode)
         self.ctx.palette = self.palette
         theme.recolor(self.root, old, self.palette)
-        self.caption.palette = self.palette
+        self.caption.apply_palette(self.palette)
         # 只立刻重画当前页；其它页在切过去时由 _tick 刷新，避免换主题时把所有页面都算一遍（高分屏上要几百毫秒）
         current = self.notebook.select()
         for page in self._pages.values():

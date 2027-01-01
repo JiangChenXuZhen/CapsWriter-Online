@@ -13,7 +13,8 @@
   - 松手（finish-task）到最后一个事件约 0.4~0.6s
   - 音频可以远快于实时地发（3 分钟音频 1.3 秒发完，整体约 11 倍速出结果）：
     回退整段识别、文件转录都靠这点，不必走「上传到 OSS + 异步任务」那条慢路径
-  - qwen-audio-3.x 流式模型与 fun-asr-realtime 协议完全相同，换模型只需改 aliyun_model
+  - qwen-audio-3.x / qwen-audio-4-asr-streaming 与 fun-asr-realtime 沿用同一套 DashScope WebSocket 协议；
+    qwen-audio-4-asr-streaming 默认 intermediate_result_enabled=false，实时听写时自动显式开启以支持边说边预览
 """
 
 from __future__ import annotations
@@ -70,6 +71,29 @@ _LANGUAGE_HINTS = {
 VOCAB_PREFIX = 'capsw'          # 热词表前缀：仅小写字母和数字，最多 10 个字符
 VOCAB_WEIGHT = 4                # 官方建议权重
 VOCAB_FILE = 'aliyun_vocab.json'
+
+DEFAULT_PRICE_PER_SECOND = 0.00009
+# 按模型区分的估算单价（美元 / 音频秒）；若用户显式修改了 Config.aliyun_price_per_second 则以用户配置为准
+MODEL_PRICES_PER_SECOND = (
+    ('qwen-audio-4-asr-streaming', 0.00005),
+)
+
+
+def is_qwen_audio_4(model: Optional[str]) -> bool:
+    """判断是否为 2026-12-30 发布的 qwen-audio-4 系列流式模型"""
+    return str(model or '').strip().lower().startswith('qwen-audio-4')
+
+
+def effective_price_per_second(model: Optional[str] = None) -> float:
+    """返回当前阿里云模型生效的估算单价（美元 / 音频秒），兼容用户自定义 aliyun_price_per_second"""
+    configured = float(getattr(Config, 'aliyun_price_per_second', DEFAULT_PRICE_PER_SECOND) or 0.0)
+    if abs(configured - DEFAULT_PRICE_PER_SECOND) > 1e-12:
+        return configured
+    name = str(model if model is not None else getattr(Config, 'aliyun_model', '')).strip().lower()
+    for prefix, price in MODEL_PRICES_PER_SECOND:
+        if name.startswith(prefix):
+            return price
+    return configured
 
 
 # ----------------------------------------------------------------------
@@ -302,8 +326,9 @@ class _Task:
             self.finished.set()
 
     def _on_result(self, payload: dict) -> None:
-        sentence = ((payload.get('output') or {}).get('sentence')) or {}
-        if sentence.get('heartbeat'):
+        output = payload.get('output') or {}
+        sentence = output.get('sentence') or {}
+        if payload.get('heartbeat') or output.get('heartbeat') or sentence.get('heartbeat'):
             return
         text = sentence.get('text') or ''
         now = time.time()
@@ -319,7 +344,7 @@ class _Task:
                         words.append(WordInfo(text=wt, start=float(w.get('begin_time') or 0) / 1000.0,
                                               end=float(w.get('end_time') or 0) / 1000.0))
                 sid = sentence.get('sentence_id')
-                self._sentences[sid if sid else -(len(self._sentences) + 1)] = (text, words)
+                self._sentences[sid if sid is not None else -(len(self._sentences) + 1)] = (text, words)
             self.partial = ''
             usage = payload.get('usage') or {}
             if usage.get('duration'):
@@ -415,7 +440,7 @@ class AliyunLiveSession:
             for attempt in (0, 1):
                 ws, pooled = await backend.acquire(allow_pooled=(attempt == 0))
                 self._t_connected = time.time()
-                task = _Task(ws, backend.model, backend.task_params(self._opts, self._vocab_id), self._interim)
+                task = _Task(ws, backend.model, backend.task_params(self._opts, self._vocab_id, live=True), self._interim)
                 self._task = task
                 try:
                     await task.start()
@@ -687,8 +712,10 @@ class AliyunBackend:
 
     # -- 参数 ------------------------------------------------------------
 
-    def task_params(self, opts: SttOptions, vocabulary_id: Optional[str]) -> dict:
+    def task_params(self, opts: SttOptions, vocabulary_id: Optional[str], *, live: bool = False) -> dict:
         params = {'format': 'pcm', 'sample_rate': SAMPLE_RATE}
+        if live and is_qwen_audio_4(self.model):
+            params['intermediate_result_enabled'] = True
         if vocabulary_id:
             params['vocabulary_id'] = vocabulary_id
         hint = language_hint(opts.language_codes)

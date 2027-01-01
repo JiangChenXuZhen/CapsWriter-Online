@@ -19,7 +19,7 @@ from config_client import ClientConfig as Config
 
 from .. import logger
 from .bridge import UiBridge
-from .theme import Palette, font, s
+from .theme import Palette, _blend, font, s
 from .win32_utils import add_window_exstyle, set_rounded_window_region
 
 GWL_EXSTYLE = -20
@@ -33,8 +33,26 @@ PROCESSING_TIMEOUT_MS = 10000       # 松手后最多显示这么久「识别中
 HIDE_DELAY_MS = 250
 PRECREATE_MS = 1500
 NOTICE_MS = 2800                    # 一行提示（静音 / 云端忙 / 网络失败）停留时间
-NOTICE_COLORS = {'warn': '#f59e0b', 'error': '#ef4444'}      # 橙 / 红
-LABEL_FG = '#f9fafb'
+NOTICE_COLORS = {'warn': '#f59e0b', 'error': '#ef4444'}      # 兼容引用；运行时优先取当前主题的 warn / bad
+
+
+def _caption_colors(pal: Palette) -> dict:
+    """根据当前主题（深浅色、WinUI 3 / M3 及动态强调色）派生悬浮条柔和且高可读的配色"""
+    if pal.dark:
+        bg = pal.field if pal.kind in ('winui3', 'm3') else _blend(pal.bg, '#ffffff', 0.08)
+        border = _blend(bg, pal.accent, 0.55)
+    else:
+        bg = pal.field if pal.kind in ('winui3', 'm3') else '#ffffff'
+        border = _blend(bg, pal.accent, 0.45)
+    return {
+        'bg': bg,
+        'fg': pal.text,
+        'border': border,
+        'accent': pal.accent,
+        'muted': pal.muted,
+        'warn': pal.warn,
+        'error': pal.bad,
+    }
 
 
 class CaptionOverlay:
@@ -43,6 +61,8 @@ class CaptionOverlay:
         self.palette = palette
         self.bridge = bridge
         self._win: Optional[tk.Toplevel] = None
+        self._frame: Optional[tk.Frame] = None
+        self._stripe: Optional[tk.Frame] = None
         self._label: Optional[tk.Label] = None
         self._recording = False
         self._processing = False
@@ -172,18 +192,42 @@ class CaptionOverlay:
 
     # ---- 窗口 ----
 
+    def apply_palette(self, palette: Palette) -> None:
+        """热切主题时实时同步悬浮条配色（底色、边框、强调色指示条与文字色）"""
+        self.palette = palette
+        if self._win is None:
+            return
+        c = _caption_colors(palette)
+        try:
+            self._win.configure(background=c['border'])
+            if self._frame is not None:
+                self._frame.configure(background=c['bg'])
+            if self._label is not None:
+                self._label.configure(background=c['bg'])
+            self._render()
+        except tk.TclError:
+            pass
+
     def _ensure_window(self) -> None:
         if self._win is not None:
             return
+        c = _caption_colors(self.palette)
         win = tk.Toplevel(self.root)
         win.withdraw()
         win.overrideredirect(True)
         win.attributes('-topmost', True)
-        win.attributes('-alpha', 0.93)
-        win.configure(background='#1f2937')
-        self._label = tk.Label(win, text='', background='#1f2937', foreground='#f9fafb', font=font(win, 14),
-                               justify='left', padx=s(18), pady=s(10), wraplength=int(self.root.winfo_screenwidth() * 0.6))
-        self._label.pack()
+        win.attributes('-alpha', 0.95)
+        win.configure(background=c['border'])
+        # 外层 1px 主题强调色描边 + 左侧柔和强调色细条 + 内层高对比正文区
+        frame = tk.Frame(win, background=c['bg'], bd=0, highlightthickness=0)
+        frame.pack(fill='both', expand=True, padx=max(1, s(1)), pady=max(1, s(1)))
+        stripe = tk.Frame(frame, background=c['accent'], width=max(3, s(4)), bd=0, highlightthickness=0)
+        stripe.pack(side='left', fill='y')
+        self._label = tk.Label(frame, text='', background=c['bg'], foreground=c['fg'], font=font(win, 14),
+                               justify='left', padx=s(16), pady=s(10), wraplength=int(self.root.winfo_screenwidth() * 0.6))
+        self._label.pack(side='left')
+        self._frame = frame
+        self._stripe = stripe
         self._win = win
         win.update_idletasks()
         self._make_click_through(win)
@@ -206,9 +250,20 @@ class CaptionOverlay:
     def _render(self) -> None:
         if self._label is None:
             return
+        c = _caption_colors(self.palette)
         notice = bool(self._notice) and not self._processing
-        self._label.configure(text=self._text(),
-                              foreground=NOTICE_COLORS.get(self._notice_level, LABEL_FG) if notice else LABEL_FG)
+        if notice:
+            fg = c['error'] if self._notice_level == 'error' else c['warn']
+            stripe_color = fg
+        elif self._processing:
+            fg = c['fg']
+            stripe_color = c['muted']
+        else:
+            fg = c['fg']
+            stripe_color = c['accent']
+        self._label.configure(text=self._text(), background=c['bg'], foreground=fg)
+        if self._stripe is not None:
+            self._stripe.configure(background=stripe_color)
         # 文字变了窗口宽度也会变（「正在听…」→「识别中…」、实时字幕越来越长）；
         # 圆角是给窗口设的裁剪区域，不跟着重算的话右边两个角会被切掉变成直角。
         if self._win is not None and self._win.winfo_viewable():

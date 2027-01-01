@@ -24,7 +24,7 @@ from .theme import current, muted, s, set_dark_titlebar
 from . import dialogs as messagebox
 
 PROVIDERS = {'aliyun': '阿里云百炼（Fun-ASR / Qwen-Audio，推荐）', 'gemini': 'Google Gemini 3.5 Transcribe'}
-ALIYUN_MODELS = ('fun-asr-realtime', 'qwen-audio-3.1-asr-flash-streaming')
+ALIYUN_MODELS = ('fun-asr-realtime', 'qwen-audio-4-asr-streaming', 'qwen-audio-3.1-asr-flash-streaming')
 REGIONS = {'sg': '新加坡（国际站，dashscope-intl）', 'cn': '北京（国内站，dashscope）'}
 
 LANGUAGE_NAMES = {
@@ -86,8 +86,8 @@ class SettingsPage(ScrollPage):
     # ------------------------------------------------------------------
 
     def _section(self, title: str, row: int) -> ttk.Frame:
-        box = ttk.LabelFrame(self.body, text=f'  {title}  ', padding=(s(16), s(8)))
-        box.grid(row=row, column=0, sticky='ew', pady=(s(0), s(10)))
+        box = ttk.LabelFrame(self.body, text=f'  {title}  ', padding=(s(16), s(10), s(16), s(12)))
+        box.grid(row=row, column=0, sticky='ew', pady=(s(4), s(12)))
         box.columnconfigure(1, weight=1)
         return box
 
@@ -133,7 +133,7 @@ class SettingsPage(ScrollPage):
         self._combo(key, 0, '识别服务', 'stt_provider', PROVIDERS)
         self._combos['stt_provider'][0].bind('<<ComboboxSelected>>', lambda e: self._provider_changed())
         self._prov_widgets['aliyun'] += self._entry(
-            key, 1, '模型', 'aliyun_model', 'Fun-ASR 延迟最低；Qwen-Audio 数字和术语更准、略慢。可直接填别的模型 ID',
+            key, 1, '模型', 'aliyun_model', 'fun-asr-realtime 延迟低（默认）；qwen-audio-4-asr-streaming 更便宜且准确率高（国际站 $0.00005/秒，免费 36000 秒）；也可手填其他模型 ID',
             width=36, values=ALIYUN_MODELS)
         self._prov_widgets['aliyun'] += self._combo(key, 2, '地域', 'aliyun_region', REGIONS)
         self._key_row = ttk.Frame(key)
@@ -179,7 +179,7 @@ class SettingsPage(ScrollPage):
 
         # 输出
         out = self._section('输出与保存', 3)
-        self._check(out, 0, '用「写入剪贴板 + 模拟 Ctrl+V」的方式上屏（默认是逐字敲出）', 'paste')
+        self._check(out, 0, '用「写入剪贴板 + 模拟 Ctrl+V」的方式上屏（推荐默认，整段瞬出且自动保护非文本剪贴板；取消则改用模拟打字）', 'paste')
         self._check(out, 1, '长期保存录音（识别历史始终保存，录音不会自动清理）', 'save_audio')
         self._check(out, 2, '启用 LLM 角色润色（需要先配置 LLM/ 里的角色文件和对应 Key）', 'llm_enabled')
         self._check(out, 3, '转成繁体中文输出', 'traditional_convert')
@@ -192,7 +192,7 @@ class SettingsPage(ScrollPage):
             quota, 0, '每分钟请求数上限', 'quota_rpm', '整段识别端点；Tier 1 实测为 10，请按 AI Studio 里你的层级填写')
         self._prov_widgets['gemini'] += self._entry(quota, 1, '每分钟输入 token 上限', 'quota_tpm', 'Tier 1 实测为 10000', width=12)
         self._prov_widgets['aliyun'] += self._entry(
-            quota, 2, '免费额度（音频秒）', 'aliyun_free_seconds', '你在百炼控制台看到的免费额度；填 0 表示不显示剩余进度条', width=12)
+            quota, 2, '免费额度（音频秒）', 'aliyun_free_seconds', '百炼控制台看到的免费额度（qwen-audio-4-asr-streaming 通常为 36000 秒）；填 0 不显示进度条', width=12)
         self._entry(quota, 3, '每月预算（美元）', 'monthly_budget_usd', '填 0 表示不设预算；超过 70% 变黄、100% 变红')
 
         # 系统

@@ -425,13 +425,13 @@ def test_caption_recomputes_rounded_region_when_the_text_changes(window, caption
 
 
 def test_caption_shows_short_notice_in_the_same_place_then_hides(window, caption, monkeypatch):
-    """静音 / 云端忙这类提示走底部提示条（橙色一行），不再弹屏幕中间的 Toast"""
+    """静音 / 云端忙这类提示走底部提示条（跟随主题告警色），不再弹屏幕中间的 Toast"""
     from core.client.gui import caption as cap
     monkeypatch.setattr(cap, 'NOTICE_MS', 150)
     caption.on_notice('静音')
     assert wait_for(window, lambda: shown(caption))
     assert text_of(caption) == '静音'
-    assert str(caption._label.cget('foreground')).lower() == cap.NOTICE_COLORS['warn']
+    assert str(caption._label.cget('foreground')).lower() == caption.palette.warn.lower()
     assert wait_for(window, lambda: not shown(caption))          # 到时间自己收起
 
 
@@ -1429,4 +1429,63 @@ def test_main_window_sets_hidpi_win32_icon_and_releases_on_close(tmp_path):
             if handle:
                 ii = ICONINFO()
                 assert user32.GetIconInfo(handle, ctypes.byref(ii)) == 0
+
+
+# ---------------------------------------------------------------- v1.0.2 GUI 滚轮防护与悬浮条主题联动
+
+def test_combobox_wheel_does_not_change_value_and_forwards_to_scrollpage(window):
+    """未展开的 TCombobox 上滚轮绝不误改选项并转发给外层 ScrollPage；popdown / Tcl 路径字符串不抛异常也不带动背景页"""
+    from types import SimpleNamespace
+    from core.client.gui.widgets import _find_scroll_page, _is_combobox_popdown
+
+    page = window._pages['settings']
+    combo = page._combos['gui_theme'][0]
+    before = combo.get()
+    assert not page.bind('<Leave>')
+    assert not page.bind('<Enter>')
+
+    scrolled = []
+    orig_scroll = page.scroll_wheel
+    page.scroll_wheel = lambda ev: (scrolled.append(ev.delta), orig_scroll(ev))[1]
+    try:
+        window.root.tk.call('event', 'generate', str(combo), '<MouseWheel>', '-delta', -120)
+        window.root.update_idletasks()
+        assert combo.get() == before
+        assert scrolled == [-120]
+
+        popdown_str = f'{combo}.popdown.f.l'
+        assert _is_combobox_popdown(popdown_str) is True
+        ev_pop = SimpleNamespace(widget=popdown_str, delta=-120, x_root=None, y_root=None)
+        assert _find_scroll_page(window.root, ev_pop) is None
+
+        ev_unknown = SimpleNamespace(widget='.!nonexistent.!child', delta=-120, x_root=None, y_root=None)
+        assert _find_scroll_page(window.root, ev_unknown) is None
+    finally:
+        page.scroll_wheel = orig_scroll
+
+
+def test_overlay_follows_theme_and_updates_on_hot_switch(window, monkeypatch):
+    """「正在听…」悬浮条彻底去掉写死暗色，联动当前深浅色/强调色并在热切主题时即时同步"""
+    from core.client.gui import theme
+
+    try:
+        monkeypatch.setattr(theme, 'system_accent_color', lambda: '#107c10')
+        window.apply_theme('winui3-light')
+        cap = window.caption
+        cap._ensure_window()
+        cap._render()
+        assert str(cap._label.cget('background')).lower() == window.palette.field.lower()
+        assert str(cap._label.cget('foreground')).lower() == window.palette.text.lower()
+        assert str(cap._stripe.cget('background')).lower() == window.palette.accent.lower()
+        assert str(cap._label.cget('background')).lower() != '#1f2937'
+
+        monkeypatch.setattr(theme, 'system_accent_color', lambda: '#e81123')
+        window.apply_theme('winui3-dark')
+        assert str(cap._label.cget('background')).lower() == window.palette.field.lower()
+        assert str(cap._label.cget('foreground')).lower() == window.palette.text.lower()
+        assert str(cap._stripe.cget('background')).lower() == window.palette.accent.lower()
+    finally:
+        monkeypatch.setattr(theme, 'system_accent_color', lambda: None)
+        window.apply_theme('native')
+
 

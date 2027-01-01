@@ -4,7 +4,7 @@
 
 | | 阿里云百炼（默认） | Google Gemini |
 |---|---|---|
-| 模型 | `fun-asr-realtime`（默认）、`qwen-audio-3.1-asr-flash-streaming` 等 | `gemini-3.5-transcribe` + `-live`（公开预览版） |
+| 模型 | `fun-asr-realtime`（默认）、`qwen-audio-4-asr-streaming`、`qwen-audio-3.1-asr-flash-streaming` 等 | `gemini-3.5-transcribe` + `-live`（公开预览版） |
 | 松手→出字（实测） | 约 **0.5 秒** | 约 0.5 秒 |
 | 中英夹杂 | ✓（自动判断） | ✓ |
 | 热词 | ✓ 云端热词表（`vocabulary_id`），文件转录出字幕时也能用 | ✓ 自定义词表，但与词级时间戳互斥 |
@@ -25,11 +25,12 @@
 
 `aliyun_model`（界面里是下拉框，也可以直接填别的模型 ID）。同一套代码，换模型只改这一项：
 
-| 模型 ID | 特点（用 `scripts/samples` 里的合成语音实测） |
+| 模型 ID | 特点 |
 |---|---|
 | `fun-asr-realtime`（默认） | 松手到出字约 0.5 秒；整段回退识别约 2 秒；数字倾向写成阿拉伯数字（「15、6个」） |
-| `qwen-audio-3.1-asr-flash-streaming` | 阿里新一代；数字和术语更准（「十五六个」），松手到出字约 0.6~0.9 秒，整段回退约 3.6~5 秒 |
-| `qwen-audio-3.0-asr-flash-streaming` | 同上，上一版 |
+| `qwen-audio-4-asr-streaming` | 2026-12-30 新发布；沿用 DashScope WebSocket 协议，实时听写自动显式开启 `intermediate_result_enabled=true` 支持边说边预览并自动忽略 `heartbeat` 心跳帧；国际站估算约 **$0.00005/音频秒**（$0.003/分钟），提供 **36,000 秒**（10 小时）免费额度 |
+| `qwen-audio-3.1-asr-flash-streaming` | 上一代 Qwen-Audio；数字和术语较准（「十五六个」），松手到出字约 0.6~0.9 秒，整段回退约 3.6~5 秒 |
+| `qwen-audio-3.0-asr-flash-streaming` | 同上，更早版本 |
 
 阿里云文档里提到的快照名 `fun-asr-realtime-2026-02-28`，在国际站实测返回「Model not exist」，所以默认用不带日期的别名。
 
@@ -53,8 +54,8 @@
 
 ### 费用和额度
 
-- 估算单价 `aliyun_price_per_second`（默认 $0.00009/音频秒，约 $0.0054/分钟）。这个数是从公开资料里查到的，**没能在阿里云官方页面核实**，请以百炼控制台的账单为准，不对可以直接改配置。
-- 免费额度：你在百炼控制台看到多少，就填到「设置 → 额度 → 免费额度（音频秒）」，额度页和概览页就会显示剩余进度条；填 0 则不显示。
+- 估算单价 `aliyun_price_per_second`：保留默认 `0.00009` 时程序会自动按模型取价——`qwen-audio-4-asr-streaming` 按 **$0.00005/音频秒**（$0.003/分钟）估算，`fun-asr-realtime` / `qwen-audio-3.1-asr-flash-streaming` 按 $0.00009/音频秒估算；如果你在配置里改成其他数字，则一律按你填写的单价计算。具体计费以百炼控制台账单为准。
+- 免费额度：你在百炼控制台看到多少（如 `qwen-audio-4-asr-streaming` 国际站通常有 **36,000 秒**免费额度），就填到「设置 → 额度 → 免费额度（音频秒）」，额度页和概览页就会显示剩余进度条；填 0 则不显示。
 - 阿里云同样没有「按 Key 查剩余额度」的接口，程序里的数字是本机记账（只记次数、音频秒数，不记识别内容）。
 
 ### 隐私

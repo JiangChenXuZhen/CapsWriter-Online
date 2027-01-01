@@ -234,6 +234,26 @@ def _window_icon_sizes(user32, hwnd: int) -> Tuple[Tuple[int, int], Tuple[int, i
     return (cx_big, cy_big), (cx_small, cy_small)
 
 
+def get_windows_accent_color() -> Optional[str]:
+    """
+    读取 Windows DWM 系统强调色（HKCU\\Software\\Microsoft\\Windows\\DWM\\AccentColor）。
+    注册表值格式为 0xAABBGGRR（ABGR），转换为标准 #rrggbb；非 Windows 或读取失败返回 None。
+    """
+    if sys.platform != 'win32':
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\DWM') as key:
+            val, _ = winreg.QueryValueEx(key, 'AccentColor')
+        dword = int(val) & 0xFFFFFFFF
+        r = dword & 0xFF
+        g = (dword >> 8) & 0xFF
+        b = (dword >> 16) & 0xFF
+        return f'#{r:02x}{g:02x}{b:02x}'
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def destroy_icon(hicon: Optional[int]) -> bool:
     """安全释放 LoadImageW 创建的 HICON 句柄（幂等）"""
     if not hicon or sys.platform != 'win32':

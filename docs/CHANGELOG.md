@@ -1,5 +1,13 @@
 # 更新日志
 
+## v1.0.2
+
+- **下拉框防滚轮误改与页面滚动重构**：拦截 `TCombobox` 默认滚轮切换，未展开时鼠标悬停滚动绝不误改选项并平稳转发给外层 `ScrollPage`，下拉列表展开时列表自身正常滚轮且不带动背景页；移除 `ScrollPage` 易互踩的 `<Enter>/<Leave>` 全局 `unbind_all('<MouseWheel>')`，增加安全槽与像素步进，消除滚屏顶部残缺卡片边框感；同步修正 WinUI 3 与 Material 3 下拉框悬停重影及 `LabelFrame` 9 宫格内边距贴合度。
+- **Windows 系统动态取色与悬浮条主题联动**：读取 `HKCU\Software\Microsoft\Windows\DWM\AccentColor`（ABGR→RGB）动态派生 WinUI 3 / M3 强调色与选中底色，按 WCAG AA（文字 ≥ 4.5、图形 ≥ 3.0 且 `on_select != field`）自动钳制并在失败时安全回退；改造「正在听…」`CaptionOverlay` 悬浮条彻底移除写死暗色，联动当前深浅色与强调色并在热切主题时即时刷新。
+- **大幅消除吐字卡顿**：默认开启已加固的线程安全剪贴板粘贴上屏（`paste = True`，整段瞬出且自动保护图片/文件等非文本剪贴板）；模拟打字模式在 Windows 下升级为 64 位安全 `SendInput` 批量 `KEYEVENTF_UNICODE` 注入，失败或非 Windows 自动回退 `keyboard.write`。
+- **接入阿里云百炼 `qwen-audio-4-asr-streaming`（2026-12-30 新发布）**：设置页下拉框新增该模型，实时听写自动显式发送 `intermediate_result_enabled: True` 支持边说边预览并安全忽略 `heartbeat: True` 心跳帧，同时按模型自动采用国际站估算单价 `$0.00005/秒`（兼容用户自定义 `aliyun_price_per_second`，免费额度 36,000 秒）。
+- **文档润色**：重写 `README.md` 去除公文与套话，保留完整的构建校验、SignPath Foundation 签名声明与隐私边界说明。
+
 ## v1.0.1
 
 - **修复 Windows 11 高 DPI 任务栏与标题栏图标模糊**：

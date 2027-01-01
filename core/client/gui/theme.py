@@ -19,10 +19,11 @@
 
 from __future__ import annotations
 
+import colorsys
 import ctypes
 import tkinter as tk
 import tkinter.font as tkfont
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from tkinter import ttk
 
 from .. import logger
@@ -37,6 +38,7 @@ THEME_WINUI3_LIGHT, THEME_WINUI3_DARK = 'winui3-light', 'winui3-dark'
 THEME_M3_AUTO, THEME_M3_LIGHT, THEME_M3_DARK = 'm3-auto', 'm3-light', 'm3-dark'
 _keep: list = []                    # 需要常驻的 Font 对象
 _current: 'Palette | None' = None   # 最近一次 apply() 返回的调色板（给 muted() / 对话框用）
+_built_accent: dict[str, 'str | None'] = {}  # 记录每个自定义 ttk 主题构建时的系统强调色
 
 
 @dataclass(frozen=True)
@@ -142,6 +144,158 @@ def system_prefers_dark() -> bool:
             return winreg.QueryValueEx(k, 'AppsUseLightTheme')[0] == 0
     except Exception:
         return False
+
+
+def system_accent_color() -> 'str | None':
+    """读取 Windows DWM 系统强调色（#rrggbb）；非 Windows 或不可用返回 None"""
+    from .win32_utils import get_windows_accent_color
+    return get_windows_accent_color()
+
+
+def _valid_hex(color: 'str | None') -> bool:
+    if not isinstance(color, str) or len(color) != 7 or not color.startswith('#'):
+        return False
+    try:
+        int(color[1:], 16)
+        return True
+    except ValueError:
+        return False
+
+
+def luminance(color: str) -> float:
+    """计算 #rrggbb 的 WCAG 2.1 相对亮度（0.0~1.0）"""
+    r, g, b = (int(color[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+    lin = lambda c: c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4  # noqa: E731
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def contrast_ratio(a: str, b: str) -> float:
+    """计算两个 #rrggbb 颜色的 WCAG 对比度（1.0~21.0）"""
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _hls_to_hex(h: float, l: float, sat: float) -> str:
+    r, g, b = colorsys.hls_to_rgb(h % 1.0, max(0.0, min(1.0, l)), max(0.0, min(1.0, sat)))
+    return '#%02x%02x%02x' % (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+
+
+def _clamp_accent(accent_hex: str, bg: str, dark: bool) -> tuple[str, str, str, str]:
+    """
+    从原始系统强调色派生满足 WCAG AA 对比度（文字 >= 4.5、图形 >= 3.0）的
+    (accent, accent_hover, accent_pressed, on_primary)。
+    """
+    r, g, b = (int(accent_hex[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+    h, l, sat = colorsys.rgb_to_hls(r, g, b)
+    # 极端无彩灰（如纯黑/纯白）保持适度饱和或低饱和，避免色相跳变
+    if sat < 0.08:
+        sat = 0.0
+
+    if not dark:
+        on_primary = '#ffffff'
+        # 浅色模式：强调色压在浅底(bg)上需 >= 4.5，且白字压在强调色(含 hover/pressed)上均需 >= 4.5
+        lo_l, hi_l = 0.14, min(0.46, max(0.24, l))
+        cand = _hls_to_hex(h, hi_l, sat)
+        if contrast_ratio(cand, bg) < 4.7 or contrast_ratio(on_primary, cand) < 4.9:
+            a, b_hi = lo_l, hi_l
+            for _ in range(18):
+                mid = (a + b_hi) / 2.0
+                c = _hls_to_hex(h, mid, sat)
+                if contrast_ratio(c, bg) >= 4.7 and contrast_ratio(on_primary, c) >= 4.9:
+                    a = mid
+                else:
+                    b_hi = mid
+            cand = _hls_to_hex(h, a, sat)
+        hover = _blend(cand, '#ffffff', 0.06)
+        if contrast_ratio(on_primary, hover) < 4.5 or contrast_ratio(hover, bg) < 4.5:
+            hover = _blend(cand, '#000000', 0.08)
+        pressed = _blend(cand, '#000000', 0.14)
+        return cand, hover, pressed, on_primary
+
+    # 深色模式：强调色提亮至压在深底(bg)上 >= 5.5，且黑字压在强调色(含 hover/pressed)上均 >= 4.5
+    on_primary = '#000000'
+    lo_l, hi_l = max(0.58, min(0.76, l)), 0.86
+    cand = _hls_to_hex(h, lo_l, min(0.95, sat))
+    if contrast_ratio(cand, bg) < 5.5 or contrast_ratio(on_primary, cand) < 5.5:
+        a, b_hi = lo_l, hi_l
+        for _ in range(18):
+            mid = (a + b_hi) / 2.0
+            c = _hls_to_hex(h, mid, min(0.95, sat))
+            if contrast_ratio(c, bg) >= 5.5 and contrast_ratio(on_primary, c) >= 5.5:
+                b_hi = mid
+            else:
+                a = mid
+        cand = _hls_to_hex(h, b_hi, min(0.95, sat))
+    hover = _blend(cand, '#000000', 0.08)
+    if contrast_ratio(on_primary, hover) < 4.5:
+        hover = _blend(cand, '#ffffff', 0.08)
+    pressed = _blend(cand, '#000000', 0.16)
+    if contrast_ratio(on_primary, pressed) < 4.5:
+        pressed = hover
+    return cand, hover, pressed, on_primary
+
+
+def _derive_select(bg: str, accent: str, on_select: str, field: str, dark: bool) -> str:
+    """派生选中行底色：柔和融入强调色，确保 on_select 对比度 >= 4.5 且绝不与 field 撞色"""
+    t = 0.24 if dark else 0.14
+    for _ in range(10):
+        sel = _blend(bg, accent, t)
+        if contrast_ratio(on_select, sel) >= 4.5 and sel.lower() != field.lower():
+            return sel
+        t *= 0.72
+    return _blend(bg, accent, 0.08)
+
+
+def derive_winui3_colors(dark: bool, accent_hex: 'str | None' = None) -> tuple[Palette, dict]:
+    """根据 Windows 强调色派生 WinUI 3 色板与角色色，严格钳制 WCAG 对比度，失败时回退默认"""
+    base_pal = WINUI3_DARK if dark else WINUI3_LIGHT
+    base_ui = dict(WINUI3_UI[dark])
+    if not _valid_hex(accent_hex):
+        return base_pal, base_ui
+    try:
+        acc, hover, pressed, on_primary = _clamp_accent(accent_hex, base_pal.bg, dark)
+        sel = _derive_select(base_pal.bg, acc, base_pal.on_select, base_pal.field, dark)
+        checks = (
+            contrast_ratio(acc, base_pal.bg) >= 4.5,
+            contrast_ratio(on_primary, acc) >= 4.5,
+            contrast_ratio(on_primary, hover) >= 4.5,
+            contrast_ratio(on_primary, pressed) >= 4.5,
+            contrast_ratio(base_pal.on_select, sel) >= 4.5,
+            base_pal.on_select.lower() != base_pal.field.lower(),
+        )
+        if not all(checks):
+            return base_pal, base_ui
+        pal = replace(base_pal, accent=acc, select=sel)
+        ui = {**base_ui, 'accent': acc, 'accent_hover': hover, 'accent_pressed': pressed, 'on_primary': on_primary}
+        return pal, ui
+    except Exception:  # noqa: BLE001
+        return base_pal, base_ui
+
+
+def derive_m3_colors(dark: bool, accent_hex: 'str | None' = None) -> tuple[Palette, dict]:
+    """根据 Windows 强调色派生 Material 3 角色色与选中底，严格钳制 WCAG 对比度，失败时回退默认"""
+    base_pal = M3_DARK if dark else M3_LIGHT
+    base_ui = dict(M3_UI[dark])
+    if not _valid_hex(accent_hex):
+        return base_pal, base_ui
+    try:
+        acc, _, _, on_primary = _clamp_accent(accent_hex, base_pal.bg, dark)
+        sel = _derive_select(base_pal.bg, acc, base_pal.on_select, base_pal.field, dark)
+        tonal = _derive_select(base_pal.bg, acc, base_ui['on_tonal'], base_pal.field, dark)
+        checks = (
+            contrast_ratio(acc, base_pal.bg) >= 4.5,
+            contrast_ratio(on_primary, acc) >= 4.5,
+            contrast_ratio(base_pal.on_select, sel) >= 4.5,
+            contrast_ratio(base_ui['on_tonal'], tonal) >= 4.5,
+            base_pal.on_select.lower() != base_pal.field.lower(),
+        )
+        if not all(checks):
+            return base_pal, base_ui
+        pal = replace(base_pal, accent=acc, select=sel)
+        ui = {**base_ui, 'primary': acc, 'on_primary': on_primary, 'tonal': tonal}
+        return pal, ui
+    except Exception:  # noqa: BLE001
+        return base_pal, base_ui
 
 
 def apply(root: tk.Tk, dark: bool | None = None, mode: str = THEME_NATIVE) -> Palette:
@@ -574,14 +728,23 @@ def _apply_winui3(root: tk.Tk, dark: bool) -> Palette:
         style.theme_create(name, parent='clam')
     style.theme_use(name)
     body = _base_fonts(root)
-    pal = WINUI3_DARK if dark else WINUI3_LIGHT
+    accent_hex = system_accent_color()
+    pal, ui = derive_winui3_colors(dark, accent_hex)
     if fresh:
         global _backdrop
         _backdrop = pal.bg
         try:
-            _build_winui3(root, style, pal, WINUI3_UI[dark], body)
+            _build_winui3(root, style, pal, ui, body)
         finally:
             _backdrop = None
+        _built_accent[name] = pal.accent
+    elif _built_accent.get(name) != pal.accent:
+        # 系统强调色运行期变化时同步静态样式色，保持主题名与既有布局元素不变
+        style.configure('.', focuscolor=ui['accent'], selectbackground=pal.select, selectforeground=pal.on_select)
+        style.configure('TLabelframe.Label', foreground=ui['accent'])
+        style.configure('Accent.TButton', foreground=ui['on_primary'])
+        style.map('Treeview', background=[('selected', pal.select)], foreground=[('selected', pal.on_select)])
+        _built_accent[name] = pal.accent
     return pal
 
 
@@ -664,7 +827,7 @@ def _build_winui3(root: tk.Tk, style: ttk.Style, pal: Palette, ui: dict, body: t
     style.map('TNotebook.Tab', foreground=[('selected', text), ('active', text)],
               padding=[('selected', (s(16), s(6)))], expand=[('selected', (0, 0, 0, 0))])
 
-    # 3. 输入框 / 下拉框：5px 小圆角，默认细描边 + 底线，聚焦时 2px Accent 强调边框
+    # 3. 输入框 / 下拉框：5px 小圆角，默认细描边 + 底线，聚焦时 2px Accent 强调边框；悬停保持内底与 textarea 同色防双框重影
     fr = s(5)
 
     def field_box(fill: str, outline: str, width: int, bottom: str | None = None):
@@ -676,19 +839,21 @@ def _build_winui3(root: tk.Tk, style: ttk.Style, pal: Palette, ui: dict, body: t
         field_box(field, ui['border_strong'], s(1), bottom=ui['outline']),
         ('disabled', field_box(off_fill, ui['border'], s(1))),
         ('focus', field_box(field, ui['accent'], s(2))),
-        ('hover', field_box(ui['surface_hover'] if not pal.dark else field, ui['outline'], s(1), bottom=ui['outline'])),
-        border=fr + s(2), padding=(s(8), s(4)), sticky='nsew', width=2 * fr + s(8), height=2 * fr + s(8),
+        ('hover', field_box(field, ui['outline'], s(1), bottom=ui['outline'])),
+        border=fr + s(2), padding=(s(9), s(5), s(6), s(5)), sticky='nsew',
+        width=2 * fr + s(8), height=2 * fr + s(8),
     )
     for name, element in (('TEntry', 'Entry.field'), ('TSpinbox', 'Spinbox.field')):
         style.layout(name, _swap(style.layout(name), element, 'Win3Field.field'))
     style.layout('TCombobox', [('Win3Field.field', {'sticky': 'nswe', 'children': [
-        ('Combobox.downarrow', {'side': 'right', 'sticky': 'ns'}),
+        ('Combobox.downarrow', {'side': 'right', 'sticky': ''}),
         ('Combobox.padding', {'expand': '1', 'sticky': 'nswe', 'children': [('Combobox.textarea', {'sticky': 'nswe'})]})]})])
     for name in ('TEntry', 'TSpinbox', 'TCombobox'):
         style.configure(name, **flat(field), fieldbackground=field, foreground=text, bordercolor=field, insertcolor=text,
-                        arrowcolor=muted_, arrowsize=s(13), padding=(s(2), s(4)))
+                        arrowcolor=muted_, arrowsize=s(13), padding=(s(2), s(2)))
         style.map(name, foreground=[('disabled', off_text)], arrowcolor=[('disabled', off_text), ('active', text)],
-                  background=[('active', field), ('pressed', field)], fieldbackground=[('readonly', field)],
+                  background=[('disabled', off_fill), ('active', field), ('pressed', field)],
+                  fieldbackground=[('disabled', off_fill), ('readonly', field)],
                   selectbackground=[('readonly', field)], selectforeground=[('readonly', text)])
     root.option_add('*TCombobox*Listbox.relief', 'flat')
 
@@ -712,15 +877,15 @@ def _build_winui3(root: tk.Tk, style: ttk.Style, pal: Palette, ui: dict, body: t
     style.map('Treeview.Heading', background=[('active', ui['tab_hover'])],
               lightcolor=[('active', ui['tab_hover'])], darkcolor=[('active', ui['tab_hover'])])
 
-    # 5. 卡片 / 分组框：8px 圆角细描边（LabelFrame 标题使用强调色）
+    # 5. 卡片 / 分组框：8px 圆角细描边（LabelFrame 标题留白防压边）
     cr = s(8)
     card = box(bg, ui['border'], s(1), cr)
-    style.element_create('Win3Card.border', 'image', card, border=cr, padding=s(2), sticky='nsew',
+    style.element_create('Win3Card.border', 'image', card, border=cr, padding=(s(4), s(4)), sticky='nsew',
                          width=2 * cr + 2, height=2 * cr + 2)
     style.layout('Card.TFrame', [('Win3Card.border', {'sticky': 'nswe'})])
     style.layout('TLabelframe', [('Win3Card.border', {'sticky': 'nswe'})])
-    style.configure('TLabelframe', background=bg, labelmargins=(s(12), 0, s(12), s(4)))
-    style.configure('TLabelframe.Label', background=bg, foreground=ui['accent'], font=bold)
+    style.configure('TLabelframe', background=bg, labelmargins=(s(14), 0, s(14), s(6)))
+    style.configure('TLabelframe.Label', background=bg, foreground=ui['accent'], font=bold, padding=(s(4), 0))
 
     # 6. 复选框：4px 圆角 WinUI 3 方框与清晰对勾
     _checkbutton(
@@ -760,14 +925,22 @@ def _apply_m3(root: tk.Tk, dark: bool) -> Palette:
         style.theme_create(name, parent='clam')
     style.theme_use(name)
     body = _base_fonts(root)
-    pal = M3_DARK if dark else M3_LIGHT
+    accent_hex = system_accent_color()
+    pal, ui = derive_m3_colors(dark, accent_hex)
     if fresh:
         global _backdrop
         _backdrop = pal.bg
         try:
-            _build_m3(root, style, pal, M3_UI[dark], body)
+            _build_m3(root, style, pal, ui, body)
         finally:
             _backdrop = None
+        _built_accent[name] = pal.accent
+    elif _built_accent.get(name) != pal.accent:
+        style.configure('.', focuscolor=ui['primary'], selectbackground=pal.select, selectforeground=pal.on_select)
+        style.configure('TLabelframe.Label', foreground=ui['primary'])
+        style.configure('Accent.TButton', foreground=ui['on_primary'])
+        style.map('Treeview', background=[('selected', pal.select)], foreground=[('selected', pal.on_select)])
+        _built_accent[name] = pal.accent
     return pal
 
 
@@ -837,19 +1010,20 @@ def _build_m3(root: tk.Tk, style: ttk.Style, pal: Palette, ui: dict, body: tkfon
 
     style.element_create('M3Field.field', 'image', box(field, ui['outline'], s(1)),
                          ('disabled', box(_blend(bg, text, .04), off_fill, s(1))), ('focus', box(field, ui['primary'], s(2))),
-                         ('hover', box(field, text, s(1))), border=fr, padding=(s(10), s(4)), sticky='nsew',
+                         ('hover', box(field, text, s(1))), border=fr, padding=(s(12), s(5), s(8), s(5)), sticky='nsew',
                          width=2 * fr + 2, height=2 * fr + 2)
     for name, element in (('TEntry', 'Entry.field'), ('TSpinbox', 'Spinbox.field')):
         style.layout(name, _swap(style.layout(name), element, 'M3Field.field'))
-    # clam 的下拉箭头在输入框外面，会成一个方块；挪进圆角框里
+    # clam 的下拉箭头在输入框外面，会成一个方块；挪进圆角框内并留足左右安全边距，避免裁切圆角弧线
     style.layout('TCombobox', [('M3Field.field', {'sticky': 'nswe', 'children': [
-        ('Combobox.downarrow', {'side': 'right', 'sticky': 'ns'}),
+        ('Combobox.downarrow', {'side': 'right', 'sticky': ''}),
         ('Combobox.padding', {'expand': '1', 'sticky': 'nswe', 'children': [('Combobox.textarea', {'sticky': 'nswe'})]})]})])
     for name in ('TEntry', 'TSpinbox', 'TCombobox'):
         style.configure(name, **flat(field), fieldbackground=field, foreground=text, bordercolor=field, insertcolor=text,
-                        arrowcolor=muted_, arrowsize=s(13), padding=(s(2), s(4)))
+                        arrowcolor=muted_, arrowsize=s(13), padding=(s(2), s(2)))
         style.map(name, foreground=[('disabled', off_text)], arrowcolor=[('disabled', off_text), ('active', text)],
-                  background=[('active', field), ('pressed', field)], fieldbackground=[('readonly', field)],
+                  background=[('disabled', _blend(bg, text, .04)), ('active', field), ('pressed', field)],
+                  fieldbackground=[('disabled', _blend(bg, text, .04)), ('readonly', field)],
                   selectbackground=[('readonly', field)], selectforeground=[('readonly', text)])
     root.option_add('*TCombobox*Listbox.relief', 'flat')
 
@@ -869,13 +1043,13 @@ def _build_m3(root: tk.Tk, style: ttk.Style, pal: Palette, ui: dict, body: tkfon
     # 卡片 / 分组框：大圆角细描边（页面里卡片上的文字用页面底色，所以卡片不填色）
     cr = s(16)
     card = _shape(root, 2 * cr + 2 + g, 2 * cr + 2 + g, cr, bg, outline=ui['outline_variant'], width=s(1))
-    # 图元素的内边距默认等于 border（16），分组框会把它加到自己的 padding 上；页面都给了够大的 padding，这里只留描边
-    style.element_create('M3Card.border', 'image', card, border=cr, padding=s(2), sticky='nsew',
+    # 留出适当圆角内边距与标题外边距，避免卡片内容或标题紧压圆角弧线
+    style.element_create('M3Card.border', 'image', card, border=cr, padding=(s(6), s(4)), sticky='nsew',
                          width=2 * cr + 2, height=2 * cr + 2)
     style.layout('Card.TFrame', [('M3Card.border', {'sticky': 'nswe'})])
     style.layout('TLabelframe', [('M3Card.border', {'sticky': 'nswe'})])
-    style.configure('TLabelframe', background=bg, labelmargins=(s(16), 0, s(16), s(4)))
-    style.configure('TLabelframe.Label', background=bg, foreground=ui['primary'], font=bold)
+    style.configure('TLabelframe', background=bg, labelmargins=(s(18), 0, s(18), s(6)))
+    style.configure('TLabelframe.Label', background=bg, foreground=ui['primary'], font=bold, padding=(s(4), 0))
 
     _checkbutton(root, style, 'M3Check', {'check_border': muted_, 'check_on': ui['primary'], 'check_mark': ui['on_primary'],
                                           'field': bg, 'disabled': off_text, 'surface_lo': off_fill}, size=17)

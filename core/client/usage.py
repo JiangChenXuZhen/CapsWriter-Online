@@ -139,10 +139,22 @@ def project_month(cost_so_far: float, today: Optional[date] = None) -> float:
     return cost_so_far / days_elapsed * days_in_month
 
 
+def aliyun_price_per_second() -> float:
+    """阿里云当前模型生效的估算单价（美元 / 音频秒），兼容用户自定义 aliyun_price_per_second"""
+    default_price = 0.00009
+    configured = float(getattr(Config, 'aliyun_price_per_second', default_price) or 0.0)
+    if abs(configured - default_price) > 1e-12:
+        return configured
+    model = str(getattr(Config, 'aliyun_model', '') or '').strip().lower()
+    if model.startswith('qwen-audio-4-asr-streaming'):
+        return 0.00005
+    return configured
+
+
 def prices_per_minute() -> Tuple[float, float]:
     """(整段, 流式) 估算单价，美元 / 音频分钟"""
     if current_provider() == 'aliyun':
-        p = float(Config.aliyun_price_per_second) * 60.0
+        p = aliyun_price_per_second() * 60.0
         return p, p
     return float(Config.price_per_minute_sync), float(Config.price_per_minute_live)
 

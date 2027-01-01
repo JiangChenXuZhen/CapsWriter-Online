@@ -11,7 +11,7 @@ from . import dialogs as messagebox
 from config_client import ClientConfig as Config
 
 from ..stt.env import provider
-from ..usage import describe_limit, month_progress, project_month, tracker
+from ..usage import aliyun_price_per_second, describe_limit, month_progress, project_month, tracker
 from .context import Ctx
 from .theme import muted, s
 from .widgets import (BarChart, Gauge, ScrollPage, WrapLabel, config_if_changed, fmt_count, fmt_minutes, fmt_money)
@@ -141,17 +141,18 @@ class UsagePage(ScrollPage):
             webbrowser.open(AI_STUDIO_URL)
 
     def _refresh_provider_view(self, aliyun: bool) -> None:
-        """两个服务商的额度框、表头、说明、按钮各不相同，切换服务商后换一套"""
-        if aliyun == getattr(self, '_aliyun_view', None):
+        """两个服务商的额度框、表头、说明、按钮各不相同，切换服务商或阿里云单价后更新"""
+        price_key = aliyun_price_per_second() if aliyun else None
+        if (aliyun, price_key) == getattr(self, '_aliyun_view', None):
             return
-        self._aliyun_view = aliyun
+        self._aliyun_view = (aliyun, price_key)
         if aliyun:
             self._rate_box.grid_remove()
             self._ali.grid()
             self._tree.configure(displaycolumns=('period', 'count', 'audio', 'fail', 'cost'))
             self._note.configure(text=(
-                '阿里云没有提供「按 Key 查询剩余额度」的接口，以上是本程序自己的记账；费用按「设置」里的单价估算'
-                f'（约 ${float(Config.aliyun_price_per_second) * 60:.4f} / 音频分钟，以阿里云账单为准）。'
+                '阿里云没有提供「按 Key 查询剩余额度」的接口，以上是本程序自己的记账；费用按当前模型或「设置」里的单价估算'
+                f'（约 ${price_key * 60:.4f} / 音频分钟，以阿里云账单为准）。'
                 '免费额度请先在百炼控制台查看，再填进「设置 → 额度」，这里就能显示剩余多少。'))
             self._official.configure(text='在百炼控制台查看官方用量与账单')
         else:
