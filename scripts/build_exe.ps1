@@ -59,7 +59,8 @@ if (-not ($ConfigOnly -or $SyncStage)) {
 
     if (Test-Path 'dist_stage') { Remove-Item -LiteralPath 'dist_stage' -Recurse -Force }
     New-Item -ItemType Directory -Force 'build' | Out-Null
-    $versionInfoPath = 'build\version_info.txt'
+    # 使用绝对路径：--specpath build 会让 PyInstaller 相对 build\ 解析相对路径
+    $versionInfoPath = Join-Path $srcRoot 'build\version_info.txt'
     & $py -B scripts\gen_version_info.py --output $versionInfoPath
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $versionInfoPath)) {
         throw "生成 Windows 版本信息失败（退出码 $LASTEXITCODE）"
