@@ -1,5 +1,17 @@
 # 更新日志
 
+## v1.1.0
+
+- **全新 WebView2 桌面界面（彻底移除 Tkinter）**：
+  - 使用 `pywebview`（Windows 11 原生 Edge WebView2）+ `ui-web/`（React + TypeScript + Vite 离线静态构建）重构全部 6 个页面（概览、历史、额度、文件转录、设置、日志），全面采用 PowerToys 风格的可折叠左侧 `NavigationView` 与 `SettingsCard` / `SettingsExpander` 布局，一帧到位、原生高刷滚轮平滑滚动、自定义下拉菜单绝不误改选项。
+  - 原生支持 **WinUI 3（Fluent 2，默认 `auto`）** 与 **Material 3 Expressive（`m3-auto` / `m3-light` / `m3-dark`）** 双设计语言，实时同步 Windows 系统深浅色、DWM 动态强调色（自动 WCAG AA 对比度钳制）、Win11 标题栏暗色融合与 Mica 材质，一键热切零闪烁。
+  - 彻底删除全部旧版 Tkinter 主界面、Tk Toast 与 `sv-ttk` / `tkhtmlview` 依赖，打包时 `--exclude-module tkinter` 精简运行时。
+- **原生 Win32 分层窗口「正在听…」悬浮条**：
+  - 改用 64 位安全 ctypes Win32 API（`UpdateLayeredWindow` + `CreateDIBSection`）与 Pillow 2x 超采样抗锯齿绘制真透明圆角胶囊，运行在独立轻量消息泵线程（`WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_TOPMOST`），绝不抢焦点、鼠标穿透、不进任务栏，实时跟随当前主题与 DWM 强调色。
+- **无边框 WebView2 Markdown LLM Toast**：
+  - 重构 `ToastMessageManager` 为零 Tkinter 的无边框置顶 WebView2 弹窗，支持流式 Markdown 渲染、严格 HTML 白名单防 XSS 清洗、一键复制、完成后倒计时自动关闭（鼠标悬停暂停）与关闭即时触发 `stop_callback` 中止生成，彻底消除跨线程 Tk 崩溃隐患。
+- **构建与 CI 升级**：`scripts/build_exe.ps1` 与 `.github/workflows/release.yml` 集成 `ui-web` 自动构建与 `webview`/`pythonnet`/`clr_loader` 打包收集，离线 `pytest` 门禁无 Tk 抖动全量运行；同步修正 `README.md` 标题为 `Code Signing Policy & Privacy` 以满足 SignPath 审核规范。
+
 ## v1.0.2
 
 - **下拉框防滚轮误改与页面滚动重构**：拦截 `TCombobox` 默认滚轮切换，未展开时鼠标悬停滚动绝不误改选项并平稳转发给外层 `ScrollPage`，下拉列表展开时列表自身正常滚轮且不带动背景页；移除 `ScrollPage` 易互踩的 `<Enter>/<Leave>` 全局 `unbind_all('<MouseWheel>')`，增加安全槽与像素步进，消除滚屏顶部残缺卡片边框感；同步修正 WinUI 3 与 Material 3 下拉框悬停重影及 `LabelFrame` 9 宫格内边距贴合度。

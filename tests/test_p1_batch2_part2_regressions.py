@@ -17,7 +17,6 @@ import socket
 import sys
 import threading
 import time
-import tkinter as tk
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -491,19 +490,17 @@ def test_h13_toast_error_handler_no_finish_last_toast_and_tray_thread_safety(mon
 
 
 # =============================================================================
-# H14-HistoryPage: 空查询走索引、后台异步刷新、序号防乱序回写
+# H14-History: 空查询走索引 + WebApi 分页查询
 # =============================================================================
 
-def test_h14_history_empty_query_uses_index_and_async_reload_drops_stale(tmp_path: Path):
-    from core.client.gui import page_history as ph_mod
-    from core.client.gui import theme
-    from core.client.gui.bridge import UiBridge
-    from core.client.gui.context import Ctx
+def test_h14_history_empty_query_uses_index_and_web_api_pagination(tmp_path: Path):
     from core.client.history import HistoryStore
+    from core.client.webui.api import WebApi
 
     store = HistoryStore(tmp_path)
     store.add('第一条记录', 1735600001.0, task_id='t1')
     store.add('第二条关键词', 1735600002.0, task_id='t2')
+    store.add('第三条记录', 1735600003.0, task_id='t3')
 
     # 1. 空查询省略 LIKE，SQLite 执行计划直接走 records_time 索引
     with store._connect() as db:
@@ -514,45 +511,14 @@ def test_h14_history_empty_query_uses_index_and_async_reload_drops_stale(tmp_pat
     assert 'records_time' in plan_text
 
     total_all, rows_all = store.search('')
-    assert total_all == 2 and len(rows_all) == 2
+    assert total_all == 3 and len(rows_all) == 3
     total_hit, rows_hit = store.search('关键词')
     assert total_hit == 1 and rows_hit[0]['text'] == '第二条关键词'
 
-    # 2. HistoryPage.reload_async() 在后台线程执行查询与文件检测，且丢弃过期序号结果
-    root = tk.Tk()
-    root.withdraw()
-    bridge = UiBridge(root)
-    ctx = Ctx(root=root, palette=theme.current(), bridge=bridge, controller=SimpleNamespace(), base_dir=tmp_path)
-    page = ph_mod.HistoryPage(root, ctx)
-    if page._import_job is not None:
-        page.after_cancel(page._import_job)
-        page._import_job = None
-
-    try:
-        fetch_threads = []
-        orig_fetch = page._fetch_page_data
-
-        def spy_fetch(query, offset, limit=ph_mod.PAGE_SIZE, timeout=0.5):
-            fetch_threads.append(threading.current_thread())
-            return orig_fetch(query, offset, limit=limit, timeout=timeout)
-
-        page._fetch_page_data = spy_fetch
-        store.add('第三条异步记录', 1735600003.0, task_id='t3')
-
-        assert page.reload_async() is True
-        assert page._reload_thread is not None
-        page._reload_thread.join(timeout=2.0)
-        bridge._poll()
-
-        assert len(fetch_threads) == 1
-        assert fetch_threads[0] is not threading.current_thread()
-        assert len(page._tree.get_children()) == 3
-
-        # 序号防乱序：用过期的 seq 调用 _finish_async_reload 绝不覆盖当前页面
-        stale_seq = page._reload_seq - 1
-        page._finish_async_reload(stale_seq, '', 0, 1, [rows_all[0]], {rows_all[0]['id']: '—'}, None)
-        assert len(page._tree.get_children()) == 3
-    finally:
-        page.stop_background()
-        bridge.close()
-        root.destroy()
+    # 2. WebApi 分页与关键词过滤
+    api = WebApi(tmp_path, SimpleNamespace(), history_store=store)
+    p1 = api.query_history('', page=1, page_size=2)
+    p2 = api.query_history('', page=2, page_size=2)
+    assert p1['total'] == 3 and len(p1['items']) == 2
+    assert p2['total'] == 3 and len(p2['items']) == 1
+    assert api.query_history('关键词', page=1, page_size=10)['total'] == 1

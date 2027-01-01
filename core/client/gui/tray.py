@@ -4,16 +4,15 @@
 from __future__ import annotations
 
 import threading
-from typing import Callable
+from typing import Any, Callable
 
 from .. import logger
-from .context import Ctx
 
 TITLE = 'CapsWriter Online'
 
 
 class Tray:
-    def __init__(self, ctx: Ctx, show_window: Callable[[], None], quit_app: Callable[[], None]):
+    def __init__(self, ctx: Any, show_window: Callable[[], None], quit_app: Callable[[], None]):
         self.ctx = ctx
         self._show = show_window
         self._quit = quit_app

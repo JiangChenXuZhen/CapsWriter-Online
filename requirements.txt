@@ -17,14 +17,13 @@ pyclip>=0.7
 pywin32>=306
 psutil>=5.9
 
-# 图形界面（tkinter 随 Python 自带；sv-ttk 是 Win11 风格主题）/ 托盘 / Toast / 控制台
-sv-ttk>=2.6
+# 图形界面（WebView2 宿主 pywebview，已全面替代旧 Tkinter）/ 托盘 / Markdown Toast / 控制台
+pywebview>=6.0
 pystray>=0.19
 Pillow>=10.0
 rich>=13.0
 colorama>=0.4
 markdown>=3.5
-tkhtmlview>=0.3
 
 # 热词（音素 RAG 必需）
 pypinyin>=0.50

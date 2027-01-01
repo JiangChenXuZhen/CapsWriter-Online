@@ -94,12 +94,12 @@ def test_default_paste_is_true_and_sendinput_unicode_batching(monkeypatch):
 
 
 def test_qwen_audio_4_params_heartbeat_and_pricing(monkeypatch):
-    from core.client.gui import page_settings
+    from core.client.gui import options
     from core.client.stt import aliyun
     from core.client.stt.options import SttOptions
     from core.client import usage
 
-    assert 'qwen-audio-4-asr-streaming' in page_settings.ALIYUN_MODELS
+    assert 'qwen-audio-4-asr-streaming' in options.ALIYUN_MODELS
 
     opts = SttOptions(provider='aliyun')
     q4 = aliyun.AliyunBackend(model='qwen-audio-4-asr-streaming')

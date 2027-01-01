@@ -207,99 +207,84 @@ def test_c3_reopen_never_calls_dlclose_and_recovery_stops_after_cap(monkeypatch)
         unsub()
 
 
-# ---------------------------------------------------------------- C4: ToastMessageManager Tk-thread queue
+# ---------------------------------------------------------------- C4: ToastMessageManager worker-thread queue
 
 
-async def test_c4_toast_operations_only_touch_widgets_on_tk_thread(monkeypatch):
+async def test_c4_toast_operations_serialize_and_coalesce_on_worker_thread():
     from core.ui import toast_manager as tm
 
-    tk_thread = threading.current_thread()
     ops = []
-
-    class FakeTkWidget:
-        def __init__(self):
-            self.alive = True
-            self.bindings = {}
-
-        def bind(self, event, cb, add=None):
-            self.bindings[event] = cb
-
-        def winfo_exists(self):
-            assert threading.current_thread() is tk_thread
-            return self.alive
-
-        def destroy(self):
-            assert threading.current_thread() is tk_thread
-            self.alive = False
+    worker_threads = set()
+    stopped = []
 
     class FakeToastWindow:
-        def __init__(self, root, text, *a, streaming=False, **kw):
-            assert threading.current_thread() is tk_thread
-            self.window = FakeTkWidget()
-            self.streaming = streaming
-            self.texts = [text]
+        def __init__(self, msg, on_closed):
+            worker_threads.add(threading.current_thread())
+            self.msg = msg
+            self.streaming = msg.streaming
+            self._on_closed = on_closed
+            self._alive = True
             self.finished = False
-            ops.append(('create', text))
+            self.texts = [msg.text]
+            ops.append(('create', msg.text))
+
+        def is_alive(self):
+            return self._alive
 
         def update_text(self, text):
-            assert threading.current_thread() is tk_thread
+            worker_threads.add(threading.current_thread())
             self.texts.append(text)
             ops.append(('update', text))
 
         def finish(self):
-            assert threading.current_thread() is tk_thread
+            worker_threads.add(threading.current_thread())
             self.finished = True
+            self.streaming = False
             ops.append(('finish',))
 
-    class FakeRoot:
-        def after(self, ms, fn):
-            return 'job'
+        def close(self, *, user_initiated=False):
+            worker_threads.add(threading.current_thread())
+            if not self._alive:
+                return
+            self._alive = False
+            if user_initiated and not self.finished and self.msg.stop_callback:
+                self.msg.stop_callback()
+            ops.append(('close', user_initiated))
+            self._on_closed()
 
-    monkeypatch.setattr(tm, 'ToastWindowText', FakeToastWindow)
-    # 独立构造一个管理器实例，避免干扰全局 Tk 单例
-    mgr = object.__new__(tm.ToastMessageManager)
-    mgr._initialized = False
-    saved_inst, saved_root = tm.ToastMessageManager._instance, tm.ToastMessageManager._external_root
-    tm.ToastMessageManager._external_root = FakeRoot()
+    tm.ToastMessageManager.release_root()
+    tm.ToastMessageManager.set_window_factory(FakeToastWindow)
     try:
-        mgr.__init__()
-        msg = tm.ToastMessage(text='init', streaming=True)
+        mgr = tm.ToastMessageManager()
+        msg = tm.ToastMessage(text='init', streaming=True, stop_callback=lambda: stopped.append(True))
         msg_id = mgr.add_message(msg)
+        win = await mgr.wait_for_window(msg_id, timeout=1.0)
+        assert win is not None
 
-        # 从后台线程并发投递多次 update、finish、close：此时绝不直接触碰窗口
+        # 后台线程并发投递多次 update、finish、close，全部由单一工作线程串行处理
         def bg_worker():
             mgr.update_toast(msg_id, 'chunk-1')
             mgr.update_toast(msg_id, 'chunk-2')
             mgr.update_toast(msg_id, 'chunk-3')
             mgr.finish_toast(msg_id)
+            mgr.close_toast(msg_id)
 
         t = threading.Thread(target=bg_worker)
         t.start()
         t.join()
-        assert ops == []
 
-        # 在 Tk 线程消费队列：连续 update 合并为 chunk-3，且全部在 tk_thread 执行
-        mgr._process_queue()
-        win = await mgr.wait_for_window(msg_id, timeout=0.5)
-        assert win is not None
-        assert ops == [('create', 'init'), ('update', 'chunk-3'), ('finish',)]
+        deadline = time.monotonic() + 2.0
+        while win.is_alive() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
 
-        # 子控件 <Destroy> 冒泡不得误删活跃窗口
-        child_event = SimpleNamespace(widget=object())
-        win.window.bindings['<Destroy>'](child_event)
-        assert win in mgr.active_windows
-
-        # 从后台线程关闭窗口，同样走队列在 Tk 线程销毁
-        t2 = threading.Thread(target=lambda: mgr.close_toast(msg_id))
-        t2.start()
-        t2.join()
-        assert win.window.alive is True
-        mgr._process_queue()
-        assert win.window.alive is False
-        assert mgr.active_windows == []
+        assert win.is_alive() is False
+        assert win.finished is True
+        assert win.texts[-1] == 'chunk-3'
+        assert len(worker_threads) == 1
+        assert stopped == []  # 已完成后关闭不触发取消回调
     finally:
-        tm.ToastMessageManager._instance = saved_inst
-        tm.ToastMessageManager._external_root = saved_root
+        tm.ToastMessageManager.release_root()
+        tm.ToastMessageManager.set_window_factory(None)
 
 
 # ---------------------------------------------------------------- C5: Single-active recording session

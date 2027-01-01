@@ -18,7 +18,7 @@
 
 ## ✨ 主要功能
 
-- **桌面界面**：带概览、历史、额度、文件转录、设置和日志六个标签页，关窗口默认缩到托盘。默认是 **WinUI 3** 风格，跟着 Windows 的深浅色和系统强调色走，底部「正在听…」悬浮条也会同步换色；想换口味的话，设置里能直接切回 **Material 3 Expressive**、经典浅色 / 暗色或 Sun Valley。细节见 [界面与额度说明](docs/gui-and-quota.md)。
+- **桌面界面**：基于 Windows 11 原生 **WebView2**（`pywebview`）重构，彻底移除了旧 Tkinter 界面，采用 PowerToys 风格的侧边导航与卡片布局，内置概览、历史、额度、文件转录、设置和日志六个页面，关窗口默认缩到托盘。默认是 **WinUI 3（Fluent 2）** 皮肤，自动跟随 Windows 深浅色和系统强调色，一键热切 **Material 3 Expressive**；底部「正在听…」悬浮条走原生 Win32 分层窗口抗锯齿绘制，LLM 流式回复弹窗也已改为无边框 WebView2 Markdown 卡片。细节见 [界面与额度说明](docs/gui-and-quota.md)。
 - **两家云端识别随时切**：阿里云百炼（默认，含 `fun-asr-realtime`、`qwen-audio-4-asr-streaming`、`qwen-audio-3.1-asr-flash-streaming`）和 Google Gemini，在设置里改完马上生效，Key 和用量分开算。详见 [识别服务说明](docs/stt-providers.md)。
 - **顺畅上屏**：按住 `CapsLock` 或鼠标侧键 `X2` 说话，松手约 **0.5 秒**出字（复用常驻 WebSocket 连接，流式超时自动回退整段识别）。默认用剪贴板安全粘贴整段上屏，不丢原剪贴板里的图片或文件；习惯模拟打字的话也能在设置里关掉，Windows 下会走 `SendInput` 批量 Unicode 注入，不再逐字卡顿。
 - **多语言与热词**：默认自动认语言，中英混说不用切；`hot.txt` 一边同步给云端当热词表，一边在本机做音素纠错兜底；`hot-rule.txt` 用来写正则精准替换。
@@ -61,7 +61,7 @@
 - **Google Gemini**：免费层的数据可能被 Google 用于改进产品，听写私人内容建议在 AI Studio 绑卡走付费层（Tier 1 起）。Standard 估算约 $0.005/分钟（同步）或 $0.009/分钟（Live），Tier 1 同步端点限速约 10 次/分钟；遇 429 会提示并留着录音。
 - 两家都不提供「按 Key 查剩余额度」的接口，「额度」页是程序本机记的流水（只存数字，不存文字和音频），权威账单请点页面里的按钮去官网看。
 
-## 🔐 Code Signing & Privacy Policy
+## 🔐 Code Signing Policy & Privacy
 
 ### 构建验证与代码签名
 
@@ -135,12 +135,12 @@
                   安全剪贴板粘贴 / SendInput 打字 ─▶ 录音归档 + 日记
 ```
 
-核心代码分在 `core/client/stt/`（识别后端、连接池、热词表与错误映射）、`core/client/gui/`（tkinter 界面、WinUI 3 / M3 主题、历史与额度页）和 `core/client/output/`（剪贴板与批量输入）。主线程只管界面，音频和网络都在后台线程通过事件总线和 `UiBridge` 通信。
+核心代码分在 `core/client/stt/`（识别后端、连接池、热词表与错误映射）、`core/client/webui/` + `ui-web/`（WebView2 宿主、JSON API 桥接与 Fluent 2 / M3 双皮肤前端）、`core/client/gui/`（原生 Win32 分层悬浮条、动态取色与控制器）和 `core/client/output/`（剪贴板与批量输入）。主线程运行 WebView2 界面，音频采集和云端识别都在后台线程通过事件总线通信。
 
 ## 🧪 运行测试
 
 ```bat
-.venv\Scripts\python -m pytest -m "not integration" -k "not test_caption_"    :: 离线单元测试，不联网
+.venv\Scripts\python -m pytest -m "not integration"    :: 离线单元测试，不联网
 set RUN_INTEGRATION=1 && .venv\Scripts\python -m pytest tests\test_integration_aliyun.py -v   :: 阿里云联网测试
 set RUN_INTEGRATION=1 && .venv\Scripts\python -m pytest tests\test_integration.py -v           :: Gemini 联网测试
 ```

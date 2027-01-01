@@ -29,6 +29,8 @@ __pycache__/
 build/
 dist/
 runtime/
+ui-web/node_modules/
+ui-web/dist/
 *.spec
 *.bak
 CapsWriter-Online-*.zip

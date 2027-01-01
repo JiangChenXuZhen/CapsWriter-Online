@@ -70,11 +70,3 @@ def restore_config():
     yield
     for k, v in saved.items():
         setattr(_settings.Config, k, v)
-
-
-@pytest.fixture(autouse=True)
-def _collect_tk_garbage_on_main_thread():
-    """在主线程 teardown 时及时回收残留 Tk 封装对象，防止后续后台线程触发 GC 引发 Windows 0x80000003 (Tcl_AsyncDelete) 崩溃"""
-    yield
-    if 'tkinter' in sys.modules and threading.current_thread() is threading.main_thread():
-        gc.collect()

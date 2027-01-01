@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-import tkinter as tk
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -329,146 +328,86 @@ def test_retry_history_silence_gate_and_empty_or_error_preserves_record(monkeypa
 
 
 # =============================================================================
-# 5. HistoryPage UI 交互：open_audio 白名单、防重复点击、静音确认、自动复制
+# 5. WebApi 历史页交互：open_audio 白名单、防重复点击、静音确认、自动复制
 # =============================================================================
 
-@pytest.fixture
-def history_page_env(tmp_path: Path, monkeypatch):
-    from core.client.gui import page_history as ph_mod
-    from core.client.gui import theme
-    from core.client.gui.bridge import UiBridge
-    from core.client.gui.context import Ctx
+def test_web_api_history_open_audio_rejects_non_whitelist_and_allows_valid(tmp_path: Path, monkeypatch):
+    from core.client.webui import api as web_api_mod
+    from core.client.webui.api import WebApi
 
-    root = tk.Tk()
-    root.withdraw()
-    bridge = UiBridge(root)
-
-    copied = []
-    monkeypatch.setattr(ph_mod, 'safe_copy', lambda text: copied.append(text) or True)
-
-    retry_requests = []
-
-    class FakeController:
-        def retry_history_record(self, record_id, audio_path, *, store=None, force_silent=False, on_done=None):
-            retry_requests.append((record_id, Path(audio_path), force_silent, on_done))
-            return True
-
-    ctx = Ctx(root=root, palette=theme.current(), bridge=bridge, controller=FakeController(), base_dir=tmp_path)
-    page = ph_mod.HistoryPage(root, ctx)
-    # 取消自动后台扫描，保持单测确定性（用 page.after_cancel 同步清理 page._tclCommands）
-    if page._import_job is not None:
-        page.after_cancel(page._import_job)
-        page._import_job = None
-
-    yield SimpleNamespace(
-        root=root,
-        page=page,
-        bridge=bridge,
-        copied=copied,
-        retry_requests=retry_requests,
-        ph_mod=ph_mod,
-        tmp_path=tmp_path,
-    )
-
-    page.stop_background()
-    bridge.close()
-    root.destroy()
-
-
-def test_history_page_open_audio_rejects_non_whitelist_and_allows_valid(history_page_env, monkeypatch):
-    env = history_page_env
-    page = env.page
-    bad_exe = env.tmp_path / 'bad.exe'
+    store = HistoryStore(tmp_path)
+    bad_exe = tmp_path / 'bad.exe'
     bad_exe.write_bytes(b'MZ')
-    good_wav = _write_wav(env.tmp_path / 'ok.wav', _tone(seconds=0.3))
+    good_wav = _write_wav(tmp_path / 'ok.wav', _tone(seconds=0.3))
 
-    page.store.add('危险路径记录', time.time(), bad_exe, task_id='t-bad', status='failed')
-    page.store.add('正常音频记录', time.time() + 1, good_wav, task_id='t-good', status='ok')
-    page._signature = None
-    page.reload()
+    store.add('危险路径记录', time.time(), bad_exe, task_id='t-bad', status='failed')
+    store.add('正常音频记录', time.time() + 1, good_wav, task_id='t-good', status='ok')
+
+    api = WebApi(tmp_path, SimpleNamespace(), history_store=store)
+    res = api.query_history('', page=1, page_size=10)
+    by_task = {r['task_id']: r for r in res['items']}
+
+    assert by_task['t-bad']['has_audio'] is False
+    assert by_task['t-bad']['audio'] == ''
+    assert by_task['t-good']['has_audio'] is True
+    assert by_task['t-good']['audio'] == str(good_wav.resolve())
 
     started = []
-    monkeypatch.setattr(env.ph_mod.os, 'startfile', lambda p: started.append(p))
-
-    rows_by_task = {r['task_id']: r for r in page._rows.values()}
-    bad_id = rows_by_task['t-bad']['id']
-    good_id = rows_by_task['t-good']['id']
-
-    # 选中非法扩展名记录：按钮禁用，即使强行调用 open_audio() 也绝不触发 os.startfile
-    page._tree.selection_set(bad_id)
-    page.show_detail()
-    assert str(page._audio_button.cget('state')) == 'disabled'
-    assert str(page._retry_button.cget('state')) == 'disabled'
-    page.open_audio()
+    monkeypatch.setattr(web_api_mod.os, 'startfile', lambda p: started.append(p), raising=False)
+    assert api.open_audio_file(str(bad_exe))['ok'] is False
     assert started == []
-    assert '白名单' in page._count.cget('text')
-
-    # 选中合法音频记录（即使 status='ok'）：打开录音和重新识别按钮均启用
-    page._tree.selection_set(good_id)
-    page.show_detail()
-    assert str(page._audio_button.cget('state')) == 'normal'
-    assert str(page._retry_button.cget('state')) == 'normal'
-    page.open_audio()
+    assert api.open_audio_file(str(good_wav))['ok'] is True
     assert started == [str(good_wav.resolve())]
 
 
-def test_history_page_retry_dedup_silence_confirm_and_autocopy(history_page_env, monkeypatch):
-    env = history_page_env
-    page = env.page
-    wav = _write_wav(env.tmp_path / 'retry.wav', _tone(seconds=0.8))
+def test_web_api_retry_dedup_silence_confirm_and_autocopy(tmp_path: Path, monkeypatch):
+    import threading
+    from core.client.webui import api as web_api_mod
+    from core.client.webui.api import WebApi
 
-    page.store.add('[识别失败]', time.time(), wav, task_id='t-ui', status='failed')
-    page._signature = None
-    page.reload()
-    rid = next(iter(page._rows))
-    page._tree.selection_set(rid)
-    page.show_detail()
+    store = HistoryStore(tmp_path)
+    wav = _write_wav(tmp_path / 'retry.wav', _tone(seconds=0.8))
+    store.add('[识别失败]', time.time(), wav, task_id='t-ui', status='failed')
+    rid = store.search()[1][0]['id']
 
-    # 1. 连续点击两次只发一次请求（防重复点击）
-    assert page.retry_selected() is True
-    assert page.retry_selected() is False
-    assert len(env.retry_requests) == 1
-    assert str(page._retry_button.cget('state')) == 'disabled'
-    assert page._retry_button.cget('text') == '识别中…'
-    assert page._tree.item(rid, 'values')[2] == '识别中…'
+    copied = []
+    monkeypatch.setattr(web_api_mod, '_copy_to_clipboard', lambda t: (copied.append(t), True)[1])
 
-    # 2. 回调返回静音需确认：用户点「否」则取消且释放重试锁
-    monkeypatch.setattr(env.ph_mod.messagebox, 'askyesno', lambda *a, **k: False)
-    _, _, _, on_done = env.retry_requests[0]
-    on_done(RetryResult(status='needs_confirm_silent', record_id=rid, message='几乎静音'))
-    env.bridge._poll()
-    assert rid not in page._retrying
-    assert len(env.retry_requests) == 1
-    assert '已取消' in page._count.cget('text')
-    assert str(page._retry_button.cget('state')) == 'normal'
+    gate = threading.Event()
+    calls = []
 
-    # 3. 再次触发，用户点「是」-> 自动以 force_silent=True 发起第二次请求
-    monkeypatch.setattr(env.ph_mod.messagebox, 'askyesno', lambda *a, **k: True)
-    assert page.retry_selected() is True
-    env.retry_requests[-1][3](RetryResult(status='needs_confirm_silent', record_id=rid, message='几乎静音'))
-    env.bridge._poll()
-    assert len(env.retry_requests) == 3
-    assert env.retry_requests[-1][2] is True  # force_silent=True
+    class FakeController:
+        def retry_history_record(self, record_id, audio_path, *, store=None, force_silent=False, on_done=None):
+            calls.append((record_id, force_silent))
+            def _finish():
+                gate.wait(2.0)
+                if not force_silent:
+                    on_done(RetryResult(status='needs_confirm_silent', record_id=record_id, message='几乎静音'))
+                else:
+                    store.update_transcription(record_id, '手动救回成功文本', raw_text='手动救回成功文本', output_text='手动救回成功文本', status='ok')
+                    on_done(RetryResult(status='ok', record_id=record_id, text='手动救回成功文本', message='已重新识别并复制到剪贴板'))
+            threading.Thread(target=_finish, daemon=True).start()
+            return True
 
-    # 4. 第二次识别成功 -> 写入库 + 自动复制剪贴板 + 刷新列表与详情 + 恢复按钮
-    page.store.update_transcription(rid, '手动救回成功文本', raw_text='手动救回成功文本', output_text='手动救回成功文本', status='ok')
-    env.retry_requests[-1][3](RetryResult(status='ok', record_id=rid, text='手动救回成功文本', message='已重新识别并复制到剪贴板'))
-    env.bridge._poll()
+    api = WebApi(tmp_path, FakeController(), history_store=store)
 
-    assert rid not in page._retrying
-    assert env.copied == ['手动救回成功文本']
-    assert '已重新识别并复制到剪贴板' in page._count.cget('text')
-    assert '手动救回成功文本' in page._detail.get('1.0', 'end')
-    assert page._tree.item(rid, 'values')[2] == '已识别'
-    assert str(page._retry_button.cget('state')) == 'normal'
+    # 1. 并发重复调用同一 record_id 时第二次必须被拒绝（status='busy'）
+    holder = {}
+    t1 = threading.Thread(target=lambda: holder.__setitem__('r1', api.retry_history_record(rid, force_silence=False)))
+    t1.start()
+    time.sleep(0.05)
+    r_dup = api.retry_history_record(rid, force_silence=False)
+    assert r_dup['ok'] is False and r_dup['status'] == 'busy'
+    gate.set()
+    t1.join(timeout=2.0)
+    assert holder['r1']['status'] == 'needs_confirm_silent'
 
-    # 5. 失败回调 -> 释放重试锁并展示失败提示，保留原记录
-    assert page.retry_selected() is True
-    env.retry_requests[-1][3](RetryResult(status='error', record_id=rid, message='网络超时'))
-    env.bridge._poll()
-    assert rid not in page._retrying
-    assert '网络超时' in page._count.cget('text')
-    assert str(page._retry_button.cget('state')) == 'normal'
+    # 2. 用户确认后 force_silence=True -> 成功并自动复制到剪贴板
+    r_ok = api.retry_history_record(rid, force_silence=True)
+    assert r_ok['ok'] is True and r_ok['status'] == 'ok'
+    assert copied == ['手动救回成功文本']
+    assert store.get(rid)['status'] == 'ok'
+    assert calls == [(rid, False), (rid, True)]
 
 
 def test_controller_retry_history_record_handles_unstarted_and_runs_coro(tmp_path: Path):

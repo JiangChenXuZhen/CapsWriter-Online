@@ -4,9 +4,7 @@
 import threading
 from types import SimpleNamespace
 
-import pytest
-
-from core.client.gui import window as w
+from core.client.webui import host as w
 
 
 def test_quit_arms_watchdog_before_hiding(monkeypatch):
@@ -29,14 +27,22 @@ def test_quit_arms_watchdog_before_hiding(monkeypatch):
 
     monkeypatch.setattr(w.threading, 'Timer', FakeTimer)
     monkeypatch.setattr(w.threading, 'Thread', FakeThread)
-    fake = SimpleNamespace(_quitting=False, hide=lambda: order.append('hide'))
-    w.MainWindow.quit(fake)
+    fake = SimpleNamespace(
+        _quitting=False,
+        _stop_event=threading.Event(),
+        _exit_watchdog=None,
+        hide=lambda: order.append('hide'),
+        controller=SimpleNamespace(shutdown=lambda: None),
+        _tray=None,
+        _window=None,
+    )
+    w.WebWindow.quit(fake)
 
     assert order.index('timer-start') < order.index('hide') < order.index('thread-start')
     assert order[0][2] is w._force_exit and order[0][1] == w.EXIT_WATCHDOG_SECONDS
     # 重复调用不会再启动第二个看门狗
     n = len(order)
-    w.MainWindow.quit(fake)
+    w.WebWindow.quit(fake)
     assert len(order) == n
 
 
@@ -56,7 +62,7 @@ def test_force_exit_logs_thread_stacks_then_exits(monkeypatch):
         stop.set()
     assert exits == [0]
     assert logged and '强制结束' in logged[0]
-    assert '卡住的线程' in logged[0] and 'wait' in logged[0]       # 调用栈里能看到谁停在哪
+    assert '卡住的线程' in logged[0] and 'wait' in logged[0]
 
 
 def test_force_exit_still_exits_if_logging_fails(monkeypatch):
@@ -71,40 +77,24 @@ def test_force_exit_still_exits_if_logging_fails(monkeypatch):
     assert exits == [0]
 
 
-def test_deliver_message_runs_on_ui_thread_quickly(monkeypatch):
-    from core.client import gui
-
-    handled = []
-    queue = []
-    window = SimpleNamespace(bridge=SimpleNamespace(post=lambda fn: queue.append(fn)),
-                             handle_message=lambda m: handled.append(m))
-    logged = []
-    monkeypatch.setattr(gui, 'logger', SimpleNamespace(error=lambda m, *a, **k: logged.append(m)))
-
-    def ui_thread():                      # 代表界面线程：稍后取走队列里的函数执行
-        for _ in range(100):
-            if queue:
-                queue.pop(0)()
-                return
-            threading.Event().wait(0.01)
-
-    t = threading.Thread(target=ui_thread)
-    t.start()
-    gui.deliver_message(window, {'cmd': 'show'})
-    t.join()
-    assert handled == [{'cmd': 'show'}] and logged == []
-
-
-def test_deliver_message_logs_stacks_when_ui_thread_is_stuck(monkeypatch):
-    from core.client import gui
-
-    window = SimpleNamespace(bridge=SimpleNamespace(post=lambda fn: None),      # 没人取队列 = 界面线程卡住
-                             handle_message=lambda m: None)
-    logged = []
-    monkeypatch.setattr(gui, 'logger', SimpleNamespace(error=lambda m, *a, **k: logged.append(m)))
-    monkeypatch.setattr(gui, 'UI_STALL_SECONDS', 0.2)
-    gui.deliver_message(window, {'cmd': 'quit'})
-    assert logged and '疑似卡住' in logged[0] and 'quit' in logged[0] and '--- 线程' in logged[0]
+def test_web_window_handle_message_routes_show_files_and_quit():
+    events = []
+    fake = SimpleNamespace(
+        api=SimpleNamespace(start_file_transcribe=lambda paths: events.append(('files', paths))),
+        show=lambda: events.append(('show',)),
+        quit=lambda: events.append(('quit',)),
+        emit_js=lambda ev, data: events.append(('emit', ev, data)),
+    )
+    w.WebWindow.handle_message(fake, {'cmd': 'show'})
+    w.WebWindow.handle_message(fake, {'cmd': 'files', 'paths': ['a.mp3', 'b.wav']})
+    w.WebWindow.handle_message(fake, {'cmd': 'quit'})
+    assert events == [
+        ('show',),
+        ('files', ['a.mp3', 'b.wav']),
+        ('show',),
+        ('emit', 'navigate', {'page': 'files'}),
+        ('quit',),
+    ]
 
 
 def test_single_instance_listener_survives_errors_and_delivers(monkeypatch):
@@ -138,7 +128,7 @@ def test_single_instance_listener_survives_errors_and_delivers(monkeypatch):
                 raise OSError('管道忙')
             if calls['n'] == 3:
                 return FakeConn()
-            threading.Event().wait(5)       # 之后一直等着，别空转
+            threading.Event().wait(5)
             raise OSError('结束')
 
     monkeypatch.setattr(si, 'Listener', FakeListener)

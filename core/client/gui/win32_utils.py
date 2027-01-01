@@ -39,6 +39,12 @@ DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
 DWMWA_CAPTION_COLOR = 35
 DWMWA_TEXT_COLOR = 36
+DWMWA_SYSTEMBACKDROP_TYPE = 38
+DWMSBT_AUTO = 0
+DWMSBT_NONE = 1
+DWMSBT_MAINWINDOW = 2       # Win11 Mica
+DWMSBT_TRANSIENTWINDOW = 3  # Win11 Acrylic
+DWMSBT_TABBEDWINDOW = 4     # Win11 Mica Alt
 
 _CONFIGURED = False
 
@@ -169,6 +175,41 @@ def set_rounded_window_region(widget, width: int, height: int, radius: int) -> b
         return False
 
 
+def apply_hwnd_dark_titlebar(
+    hwnd: int,
+    *,
+    dark: bool,
+    caption_color: int = 0xFFFFFFFF,
+    text_color: int = 0xFFFFFFFF,
+    backdrop: Optional[int] = None,
+) -> bool:
+    """对裸 64 位 HWND 应用暗色标题栏、自定义标题栏底/字色与可选 Win11 Mica 背景（供 Tk 与 WebView2 共用）"""
+    if not hwnd or sys.platform != 'win32':
+        return False
+    try:
+        user32, _, dwmapi = _configure_win32_apis()
+        if user32 is None or dwmapi is None:
+            return False
+        dwm = dwmapi.DwmSetWindowAttribute
+        for attr, color in ((DWMWA_CAPTION_COLOR, caption_color), (DWMWA_TEXT_COLOR, text_color)):
+            ref = ctypes.c_uint(int(color) & 0xFFFFFFFF)
+            dwm(int(hwnd), attr, ctypes.byref(ref), ctypes.sizeof(ref))
+        if backdrop is not None:
+            bd = ctypes.c_int(int(backdrop))
+            dwm(int(hwnd), DWMWA_SYSTEMBACKDROP_TYPE, ctypes.byref(bd), ctypes.sizeof(bd))
+        value = ctypes.c_int(1 if dark else 0)
+        for attr in (DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD):
+            if dwm(int(hwnd), attr, ctypes.byref(value), ctypes.sizeof(value)) == 0:
+                user32.SetWindowPos(
+                    int(hwnd), 0, 0, 0, 0, 0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                )
+                return True
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"设置暗色标题栏失败: {e}")
+    return False
+
+
 def apply_dark_titlebar(
     widget,
     *,
@@ -178,25 +219,15 @@ def apply_dark_titlebar(
 ) -> bool:
     """使用 64 位安全 DwmSetWindowAttribute 与 SetWindowPos 设置暗色标题栏与自定义标题栏色"""
     try:
-        user32, _, dwmapi = _configure_win32_apis()
-        if user32 is None or dwmapi is None:
+        if sys.platform != 'win32':
             return False
         widget.update_idletasks()
         hwnd = get_window_hwnd(widget)
         if not hwnd:
             return False
-        dwm = dwmapi.DwmSetWindowAttribute
-        for attr, color in ((DWMWA_CAPTION_COLOR, caption_color), (DWMWA_TEXT_COLOR, text_color)):
-            ref = ctypes.c_uint(int(color) & 0xFFFFFFFF)
-            dwm(hwnd, attr, ctypes.byref(ref), ctypes.sizeof(ref))
-        value = ctypes.c_int(1 if dark else 0)
-        for attr in (DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD):
-            if dwm(hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)) == 0:
-                user32.SetWindowPos(
-                    hwnd, 0, 0, 0, 0, 0,
-                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                )
-                return True
+        return apply_hwnd_dark_titlebar(
+            hwnd, dark=dark, caption_color=caption_color, text_color=text_color,
+        )
     except Exception as e:  # noqa: BLE001
         logger.debug(f"设置暗色标题栏失败: {e}")
     return False
@@ -268,14 +299,13 @@ def destroy_icon(hicon: Optional[int]) -> bool:
         return False
 
 
-def set_window_icons(widget, ico_path: Union[str, Path]) -> Tuple[Optional[int], Optional[int]]:
+def set_hwnd_icons(hwnd: int, ico_path: Union[str, Path]) -> Tuple[Optional[int], Optional[int]]:
     """
-    按窗口 DPI 从 .ico 加载高清 ICON_BIG（任务栏 / Alt-Tab）与 ICON_SMALL（标题栏），
-    并通过 64 位安全的 WM_SETICON 设置到 Tk 顶层 HWND。
-    返回 (hicon_big, hicon_small)，调用方负责在窗口销毁或替换后调用 destroy_icon() 释放。
+    对裸 64 位 HWND 按窗口 DPI 从 .ico 加载高清 ICON_BIG（任务栏 / Alt-Tab）与 ICON_SMALL（标题栏），
+    并通过 64 位安全的 WM_SETICON 设置。调用方负责在窗口销毁或替换后调用 destroy_icon() 释放。
     """
     path = Path(ico_path)
-    if sys.platform != 'win32' or not path.is_file():
+    if not hwnd or sys.platform != 'win32' or not path.is_file():
         return None, None
     h_big: Optional[int] = None
     h_small: Optional[int] = None
@@ -283,23 +313,38 @@ def set_window_icons(widget, ico_path: Union[str, Path]) -> Tuple[Optional[int],
         user32, _, _ = _configure_win32_apis()
         if user32 is None:
             return None, None
-        widget.update_idletasks()
-        hwnd = get_window_hwnd(widget)
-        if not hwnd:
-            return None, None
-        (cx_big, cy_big), (cx_small, cy_small) = _window_icon_sizes(user32, hwnd)
+        (cx_big, cy_big), (cx_small, cy_small) = _window_icon_sizes(user32, int(hwnd))
         ico_str = str(path.resolve())
         raw_big = user32.LoadImageW(None, ico_str, IMAGE_ICON, cx_big, cy_big, LR_LOADFROMFILE)
         raw_small = user32.LoadImageW(None, ico_str, IMAGE_ICON, cx_small, cy_small, LR_LOADFROMFILE)
         h_big = int(raw_big) if raw_big else None
         h_small = int(raw_small) if raw_small else None
         if h_big:
-            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, ctypes.c_ssize_t(h_big).value)
+            user32.SendMessageW(int(hwnd), WM_SETICON, ICON_BIG, ctypes.c_ssize_t(h_big).value)
         if h_small:
-            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, ctypes.c_ssize_t(h_small).value)
+            user32.SendMessageW(int(hwnd), WM_SETICON, ICON_SMALL, ctypes.c_ssize_t(h_small).value)
         return h_big, h_small
     except Exception as e:  # noqa: BLE001
         destroy_icon(h_big)
         destroy_icon(h_small)
+        logger.debug(f"设置窗口高清图标失败: {e}")
+        return None, None
+
+
+def set_window_icons(widget, ico_path: Union[str, Path]) -> Tuple[Optional[int], Optional[int]]:
+    """
+    按窗口 DPI 从 .ico 加载高清 ICON_BIG（任务栏 / Alt-Tab）与 ICON_SMALL（标题栏），
+    并通过 64 位安全的 WM_SETICON 设置到 Tk 顶层 HWND。
+    返回 (hicon_big, hicon_small)，调用方负责在窗口销毁或替换后调用 destroy_icon() 释放。
+    """
+    if sys.platform != 'win32':
+        return None, None
+    try:
+        widget.update_idletasks()
+        hwnd = get_window_hwnd(widget)
+        if not hwnd:
+            return None, None
+        return set_hwnd_icons(hwnd, ico_path)
+    except Exception as e:  # noqa: BLE001
         logger.debug(f"设置窗口高清图标失败: {e}")
         return None, None

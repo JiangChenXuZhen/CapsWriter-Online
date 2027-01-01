@@ -237,66 +237,36 @@ def test_h7_set_api_key_deduplicates_duplicate_env_lines(tmp_path, monkeypatch):
     assert list(tmp_path.glob('*.tmp')) == []
 
 
-def test_h7_settings_page_apply_isolates_autostart_failure(tmp_path, monkeypatch, restore_config):
-    from core.client.gui import page_settings
-    from core.client.gui.page_settings import SettingsPage
+def test_h7_web_api_save_settings_isolates_autostart_failure(tmp_path, monkeypatch, restore_config):
+    from core.client import settings as store
+    from core.client.gui import autostart
+    from core.client.webui.api import WebApi
 
-    reloaded = {'stt': 0, 'theme': [], 'shortcuts': 0, 'provider_changed': 0, 'failed': []}
+    reloaded = {'stt': 0, 'theme': [], 'shortcuts': 0, 'audio': 0}
+    ctrl = SimpleNamespace(
+        reload_stt=lambda: reloaded.__setitem__('stt', reloaded['stt'] + 1),
+        reload_shortcuts=lambda: reloaded.__setitem__('shortcuts', reloaded['shortcuts'] + 1),
+        reopen_audio=lambda: reloaded.__setitem__('audio', reloaded['audio'] + 1),
+    )
+    api = WebApi(tmp_path, ctrl, host_hooks={'on_theme_changed': reloaded['theme'].append})
+    monkeypatch.setattr(autostart, 'set_enabled', lambda enabled: (_ for _ in ()).throw(OSError('access denied')))
+    monkeypatch.setattr(autostart, 'is_enabled', lambda: False)
 
-    class DummyVar:
-        def __init__(self, value):
-            self._v = value
+    res = api.save_settings({
+        'stt_provider': 'gemini' if store.Config.stt_provider != 'gemini' else 'aliyun',
+        'stt_backend': 'sync',
+        'aliyun_model': 'fun-asr-realtime',
+        'aliyun_region': 'sg',
+        'gui_theme': 'm3-dark' if store.Config.gui_theme != 'm3-dark' else 'winui3-light',
+        'shortcuts': [{'key': 'f9', 'type': 'keyboard', 'suppress': True, 'hold_mode': True, 'enabled': True}],
+        'autostart': True,
+    })
 
-        def get(self):
-            return self._v
-
-    class DummyPage:
-        def __init__(self):
-            self.ctx = SimpleNamespace(
-                settings_path=tmp_path / 'user_settings.json',
-                controller=SimpleNamespace(
-                    reload_stt=lambda: reloaded.__setitem__('stt', reloaded['stt'] + 1),
-                    reload_shortcuts=lambda: reloaded.__setitem__('shortcuts', reloaded['shortcuts'] + 1),
-                ),
-                apply_theme=lambda t: reloaded['theme'].append(t),
-                palette=SimpleNamespace(ok='#0f0', bad='#f00'),
-            )
-            self._vars = {'autostart': DummyVar(True)}
-            self._status = SimpleNamespace(configure=lambda **kw: None)
-
-        def _collect(self):
-            return {
-                'stt_provider': 'gemini' if page_settings.Config.stt_provider != 'gemini' else 'aliyun',
-                'stt_backend': 'sync',
-                'aliyun_model': 'fun-asr-realtime',
-                'aliyun_region': 'sg',
-                'quota_rpm': '10',
-                'quota_tpm': '10000',
-                'monthly_budget_usd': '0',
-                'aliyun_free_seconds': '0',
-                'gui_theme': 'dark' if page_settings.Config.gui_theme != 'dark' else 'native',
-            }
-
-        def _collect_shortcuts(self):
-            return [{'key': 'f9', 'type': 'keyboard', 'suppress': True, 'hold_mode': True, 'enabled': True}]
-
-        def _provider_changed(self):
-            reloaded['provider_changed'] += 1
-
-        def _fail(self, msg):
-            reloaded['failed'].append(msg)
-
-        def after(self, ms, fn):
-            pass
-
-    monkeypatch.setattr(page_settings.autostart, 'set_enabled', lambda enabled: (_ for _ in ()).throw(OSError('access denied')))
-    SettingsPage.apply(DummyPage())
-
+    assert res['ok'] is True
     assert reloaded['stt'] == 1
     assert len(reloaded['theme']) == 1
     assert reloaded['shortcuts'] == 1
-    assert reloaded['provider_changed'] == 1
-    assert reloaded['failed'] and '开机自启失败' in reloaded['failed'][0]
+    assert '开机自启失败' in res['warning']
 
 
 # ---------------------------------------------------------------- H9: LLM 超时、URL 防泄露、ClientPool、StopMonitor
@@ -398,31 +368,21 @@ def test_h9_stop_monitor_cross_thread_event_and_unregister_only(monkeypatch):
     assert actions == [('register', '<esc>'), ('start',), ('unregister', '<esc>')]
 
 
-# ---------------------------------------------------------------- M9: WrapLabel cget('text')
+# ---------------------------------------------------------------- v1.1.0: 生产源码零 Tkinter 残留契约
 
 
-def test_m9_wrap_label_preserves_raw_text_in_cget_while_visually_wrapping():
-    import tkinter as tk
-    from core.client.gui.widgets import WrapLabel
+def test_production_source_and_requirements_have_zero_tkinter_dependencies():
+    import re
 
-    try:
-        root = tk.Tk()
-    except tk.TclError as e:
-        pytest.skip(f'没有可用的图形环境: {e}')
-    root.withdraw()
-    try:
-        text = 'Key 已保存。点「保存并应用」切换到这个识别服务后即可使用'
-        label = WrapLabel(root, text=text)
-        # 模拟窄容器 resize，强制触发中文断行
-        label._width = 180
-        label._rewrap()
-        assert '\n' in label.wrapped_text
-        assert label.cget('text') == text
-        assert label['text'] == text
-        assert '保存并应用' in label.cget('text')
+    forbidden = re.compile(r'\b(import\s+tkinter|from\s+tkinter|sv_ttk|tkhtmlview)\b')
+    offenders = []
+    for py_file in list((SRC_ROOT / 'core').rglob('*.py')) + [SRC_ROOT / 'start_client.py']:
+        text = py_file.read_text(encoding='utf-8', errors='ignore')
+        if forbidden.search(text):
+            offenders.append(str(py_file.relative_to(SRC_ROOT)))
+    assert offenders == []
 
-        label['text'] = '另一段很长很长需要被自动换行的中文提示文字测试'
-        assert '\n' in label.wrapped_text
-        assert label.cget('text') == '另一段很长很长需要被自动换行的中文提示文字测试'
-    finally:
-        root.destroy()
+    req = (SRC_ROOT / 'requirements.txt').read_text(encoding='utf-8')
+    assert 'pywebview' in req
+    assert 'sv-ttk' not in req
+    assert 'tkhtmlview' not in req

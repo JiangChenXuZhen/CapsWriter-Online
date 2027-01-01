@@ -1,75 +1,313 @@
+# coding: utf-8
+"""
+无边框 WebView2 Markdown Toast 消息管理器（零 Tkinter 依赖）
+
+特性：
+1. 保持与旧版完全兼容的 ToastMessage / ToastMessageManager 契约（add_message、
+   wait_for_window、update_toast、finish_toast、close_toast、stop_callback）。
+2. 复用进程内已运行的 pywebview EdgeChromium 主循环创建无边框置顶弹窗
+   （frameless=True, on_top=True, easy_drag=True），杜绝双 Tk 跨线程崩溃。
+3. 内置严格 HTML 白名单清洗器，Markdown 渲染流式输出并免疫恶意脚本/事件注入。
+4. 支持完成后倒计时自动关闭、鼠标悬停暂停倒计时、点击复制与关闭即刻触发 stop_callback。
+"""
+
 from __future__ import annotations
-"""
-Toast 消息管理器模块
 
-提供 ToastMessageManager 单例类，管理所有 Toast 窗口的生命周期。
-"""
-import logging
-import threading
-import tkinter as tk
-from queue import Empty, Queue
+import asyncio
 from dataclasses import dataclass
-from typing import Any, Literal, Optional, Callable, Union, List, Dict, TYPE_CHECKING
-import sys
-import os
+import html
+from html.parser import HTMLParser
+import json
+from queue import Empty, Queue
+import threading
+import time
+from typing import Any, Callable, Dict, List, Literal, Optional, Protocol, Union
+import uuid
 
-# 直接运行时，将项目根目录添加到 sys.path
-if __name__ == "__main__":
-    file_dir = os.path.dirname(os.path.abspath(__file__))
-    project_root = os.path.dirname(os.path.dirname(file_dir))
-    if project_root not in sys.path:
-        sys.path.insert(0, project_root)
-    from core.ui.toast_text import ToastWindowText
-    from core.ui.toast_label import ToastWindowLabel
-    from core.ui.toast_constants import (
-        QUEUE_POLL_INTERVAL_MS,
-        DEFAULT_DURATION_MS,
-        DEFAULT_INITIAL_WIDTH,
-        TK_SCALING_FACTOR,
-    )
-    from core.ui.toast_logger import get_toast_logger
-else:
-    from .toast_text import ToastWindowText
-    from .toast_label import ToastWindowLabel
-    from .toast_constants import (
-        QUEUE_POLL_INTERVAL_MS,
-        DEFAULT_DURATION_MS,
-        DEFAULT_INITIAL_WIDTH,
-        TK_SCALING_FACTOR,
-    )
-    from .toast_logger import get_toast_logger
+from .toast_constants import DEFAULT_DURATION_MS, DEFAULT_INITIAL_WIDTH
+from .toast_logger import get_toast_logger
 
-# 用于类型注解的前向引用
-if TYPE_CHECKING:
-    from .toast_base import ToastWindowBase
-
-
-# 配置日志（智能检测主程序配置）
 logger = get_toast_logger(__name__)
 
+# 允许在 Markdown Toast 中渲染的安全 HTML 标签与属性白名单
+_ALLOWED_TAGS = frozenset({
+    'p', 'br', 'strong', 'b', 'em', 'i', 'code', 'pre', 'blockquote',
+    'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr',
+    'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'span', 'del',
+})
+_VOID_TAGS = frozenset({'br', 'hr'})
+_DROP_CONTENT_TAGS = frozenset({'script', 'style', 'iframe', 'object', 'embed', 'svg', 'math'})
 
-# ============================================================
-# 数据类
-# ============================================================
+
+class _SafeHtmlSanitizer(HTMLParser):
+    """基于标准库 HTMLParser 的零依赖严格白名单清洗器，防止 LLM 输出注入脚本"""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._out: List[str] = []
+        self._drop_depth = 0
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        t = tag.lower()
+        if t in _DROP_CONTENT_TAGS:
+            self._drop_depth += 1
+            return
+        if self._drop_depth > 0 or t not in _ALLOWED_TAGS:
+            return
+        safe_attrs: List[str] = []
+        if t == 'a':
+            for k, v in attrs:
+                if k.lower() == 'href' and v:
+                    href = v.strip()
+                    if href.startswith(('http://', 'https://')):
+                        safe_attrs.append(f'href="{html.escape(href, quote=True)}"')
+                        safe_attrs.append('target="_blank"')
+                        safe_attrs.append('rel="noopener noreferrer"')
+        attr_str = (' ' + ' '.join(safe_attrs)) if safe_attrs else ''
+        self._out.append(f'<{t}{attr_str}>')
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _DROP_CONTENT_TAGS:
+            if self._drop_depth > 0:
+                self._drop_depth -= 1
+            return
+        if self._drop_depth > 0 or t not in _ALLOWED_TAGS or t in _VOID_TAGS:
+            return
+        self._out.append(f'</{t}>')
+
+    def handle_data(self, data: str) -> None:
+        if self._drop_depth == 0:
+            self._out.append(html.escape(data, quote=False))
+
+    def result(self) -> str:
+        return ''.join(self._out)
+
+
+def sanitize_html(raw_html: str) -> str:
+    parser = _SafeHtmlSanitizer()
+    parser.feed(raw_html or '')
+    parser.close()
+    return parser.result()
+
+
+def render_toast_html(text: str, *, markdown_enabled: bool = True) -> str:
+    """将纯文本或 Markdown 转换为经过白名单清洗的安全 HTML 片段"""
+    body = str(text or '')
+    if not markdown_enabled:
+        return f'<div class="plain">{html.escape(body, quote=False)}</div>'
+    try:
+        import markdown as md_lib
+        rendered = md_lib.markdown(
+            body,
+            extensions=['fenced_code', 'tables', 'nl2br', 'sane_lists'],
+        )
+        return sanitize_html(rendered)
+    except Exception:  # noqa: BLE001
+        return f'<div class="plain">{html.escape(body, quote=False)}</div>'
+
+
+def _safe_css_color(value: str, fallback: str) -> str:
+    val = str(value or '').strip()
+    if not val:
+        return fallback
+    if all(ch.isalnum() or ch in '#(),. %-' for ch in val) and len(val) <= 40:
+        return val
+    return fallback
+
+
+def _safe_font_family(value: str) -> str:
+    val = str(value or '').strip()
+    if not val:
+        return '"Microsoft YaHei UI", "Segoe UI Variable", "Segoe UI", sans-serif'
+    cleaned = ''.join(ch for ch in val if ch.isalnum() or ch in ' -_,')
+    if not cleaned:
+        return '"Microsoft YaHei UI", "Segoe UI Variable", "Segoe UI", sans-serif'
+    return f'"{cleaned}", "Microsoft YaHei UI", "Segoe UI", sans-serif'
+
+
+def build_toast_document(msg: ToastMessage) -> str:
+    """构建无边框 WebView2 Markdown Toast 的独立离线 HTML 文档"""
+    bg = _safe_css_color(msg.bg, '#1e293b')
+    fg = _safe_css_color(msg.fg, '#f8fafc')
+    font_size = max(11, min(32, int(msg.font_size or 14)))
+    font_family = _safe_font_family(msg.font_family)
+    initial_html = render_toast_html(msg.text, markdown_enabled=bool(msg.markdown))
+    duration_ms = max(0, int(msg.duration or 0))
+    streaming_js = 'true' if msg.streaming else 'false'
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  * {{ box-sizing: border-box; }}
+  html, body {{
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: {bg}; color: {fg};
+    font-family: {font_family}; font-size: {font_size}px; line-height: 1.55;
+    overflow: hidden; user-select: text;
+  }}
+  .shell {{
+    display: flex; flex-direction: column; height: 100vh;
+    border: 1px solid rgba(255,255,255,0.16);
+  }}
+  .bar {{
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 10px 6px 12px; background: rgba(0,0,0,0.18);
+    border-bottom: 1px solid rgba(255,255,255,0.10);
+    user-select: none; flex-shrink: 0;
+  }}
+  .title {{
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12px; font-weight: 600; opacity: 0.92;
+  }}
+  .dot {{
+    width: 8px; height: 8px; border-radius: 999px; background: #38bdf8;
+    animation: pulse 1.1s ease-in-out infinite;
+  }}
+  .dot.done {{ background: #4ade80; animation: none; }}
+  @keyframes pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.35; }} }}
+  .actions {{ display: flex; align-items: center; gap: 6px; }}
+  .btn {{
+    appearance: none; border: 1px solid rgba(255,255,255,0.22);
+    background: rgba(255,255,255,0.08); color: {fg};
+    border-radius: 5px; padding: 2px 8px; font-size: 12px; cursor: pointer;
+  }}
+  .btn:hover {{ background: rgba(255,255,255,0.18); }}
+  .content {{
+    flex: 1; overflow-y: auto; padding: 12px 16px; word-break: break-word;
+  }}
+  .content::-webkit-scrollbar {{ width: 6px; }}
+  .content::-webkit-scrollbar-thumb {{ background: rgba(255,255,255,0.28); border-radius: 3px; }}
+  .plain {{ white-space: pre-wrap; }}
+  .content p {{ margin: 0 0 8px; }}
+  .content p:last-child {{ margin-bottom: 0; }}
+  .content pre {{
+    background: rgba(0,0,0,0.28); padding: 8px 10px; border-radius: 6px;
+    overflow-x: auto; font-family: Consolas, monospace; font-size: 0.9em;
+  }}
+  .content code {{
+    background: rgba(0,0,0,0.24); padding: 1px 4px; border-radius: 4px;
+    font-family: Consolas, monospace; font-size: 0.92em;
+  }}
+  .content pre code {{ background: transparent; padding: 0; }}
+  .content blockquote {{
+    margin: 6px 0; padding: 4px 10px; border-left: 3px solid rgba(255,255,255,0.45);
+    background: rgba(0,0,0,0.14);
+  }}
+  .content table {{ border-collapse: collapse; width: 100%; margin: 6px 0; }}
+  .content th, .content td {{ border: 1px solid rgba(255,255,255,0.22); padding: 4px 8px; }}
+  .progress {{
+    height: 3px; width: 100%; background: rgba(255,255,255,0.12); flex-shrink: 0;
+  }}
+  .progress-bar {{
+    height: 100%; width: 100%; background: rgba(255,255,255,0.68);
+    transform-origin: left center; transition: transform 0.1s linear;
+  }}
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <div class="bar pywebview-drag-region">
+    <div class="title">
+      <span class="dot{' ' if msg.streaming else ' done'}" id="dot"></span>
+      <span id="statusText">{'正在生成…' if msg.streaming else '提示'}</span>
+    </div>
+    <div class="actions">
+      <button class="btn" id="copyBtn" type="button">复制</button>
+      <button class="btn" id="closeBtn" type="button" aria-label="关闭">×</button>
+    </div>
+  </div>
+  <div class="content" id="content">{initial_html}</div>
+  <div class="progress"><div class="progress-bar" id="pbar"></div></div>
+</div>
+<script>
+(function() {{
+  const shell = document.getElementById('shell');
+  const content = document.getElementById('content');
+  const dot = document.getElementById('dot');
+  const statusText = document.getElementById('statusText');
+  const pbar = document.getElementById('pbar');
+  const copyBtn = document.getElementById('copyBtn');
+  const closeBtn = document.getElementById('closeBtn');
+
+  let streaming = {streaming_js};
+  let hovered = false;
+  let remainingMs = {duration_ms};
+  let totalMs = {duration_ms};
+  let timer = null;
+  let lastTick = 0;
+
+  function stopTimer() {{
+    if (timer) {{ clearInterval(timer); timer = null; }}
+  }}
+
+  function startCountdown(ms) {{
+    stopTimer();
+    totalMs = Math.max(0, ms || 0);
+    remainingMs = totalMs;
+    if (totalMs <= 0) return;
+    lastTick = performance.now();
+    timer = setInterval(() => {{
+      const now = performance.now();
+      if (!hovered) {{
+        remainingMs = Math.max(0, remainingMs - (now - lastTick));
+        pbar.style.transform = 'scaleX(' + (remainingMs / totalMs).toFixed(4) + ')';
+        if (remainingMs <= 0) {{
+          stopTimer();
+          window.pywebview && window.pywebview.api && window.pywebview.api.close_window(true);
+        }}
+      }}
+      lastTick = now;
+    }}, 80);
+  }}
+
+  shell.addEventListener('mouseenter', () => {{ hovered = true; }});
+  shell.addEventListener('mouseleave', () => {{ hovered = false; lastTick = performance.now(); }});
+
+  copyBtn.addEventListener('click', () => {{
+    window.pywebview && window.pywebview.api && window.pywebview.api.copy_text();
+    copyBtn.textContent = '已复制';
+    setTimeout(() => {{ copyBtn.textContent = '复制'; }}, 1200);
+  }});
+  closeBtn.addEventListener('click', () => {{
+    stopTimer();
+    window.pywebview && window.pywebview.api && window.pywebview.api.close_window(false);
+  }});
+  window.addEventListener('keydown', (e) => {{
+    if (e.key === 'Escape') {{
+      stopTimer();
+      window.pywebview && window.pywebview.api && window.pywebview.api.close_window(false);
+    }}
+  }});
+  window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  window.__cwToastUpdate = function(safeHtml) {{
+    content.innerHTML = safeHtml;
+    content.scrollTop = content.scrollHeight;
+  }};
+  window.__cwToastFinish = function(ms) {{
+    streaming = false;
+    dot.classList.add('done');
+    statusText.textContent = '已完成';
+    startCountdown(ms);
+  }};
+
+  if (!streaming && totalMs > 0) {{
+    startCountdown(totalMs);
+  }}
+}})();
+</script>
+</body>
+</html>
+"""
+
 
 @dataclass
 class ToastMessage:
-    """Toast 消息配置数据类
-
-    Attributes:
-        text: 消息文本内容
-        font_size: 字体大小（像素）
-        font_family: 字体名称，空字符串使用系统默认
-        bg: 背景颜色（十六进制或颜色名）
-        fg: 前景色（文字颜色）
-        duration: 显示时长（毫秒）
-        initial_width: 初始宽度，0-1 为屏幕比例，>1 为像素值
-        initial_height: 初始高度，0 表示自动计算
-        streaming: 是否为流式模式
-        window_type: 窗口类型 ('text' 或 'label')
-        stop_callback: 窗口关闭时的回调函数
-        markdown: 是否启用 Markdown 渲染
-    """
+    """Toast 消息配置数据类"""
     text: str
     font_size: int = 14
     font_family: str = ''
@@ -82,57 +320,218 @@ class ToastMessage:
     window_type: Literal['text', 'label'] = 'text'
     stop_callback: Optional[Callable[[], None]] = None
     markdown: bool = False
-    editable: bool = False  # Markdown 渲染后是否允许编辑
+    editable: bool = False
 
 
-# ============================================================
-# Toast 消息管理器
-# ============================================================
+class ToastWindowHandle(Protocol):
+    streaming: bool
+    def update_text(self, text: str) -> None: ...
+    def finish(self) -> None: ...
+    def close(self, *, user_initiated: bool = False) -> None: ...
+    def is_alive(self) -> bool: ...
+
+
+def _screen_size() -> tuple[int, int]:
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        return int(u.GetSystemMetrics(0) or 1920), int(u.GetSystemMetrics(1) or 1080)
+    except Exception:  # noqa: BLE001
+        return 1920, 1080
+
+
+def _resolve_dimensions(msg: ToastMessage) -> tuple[int, int, int, int]:
+    sw, sh = _screen_size()
+    if isinstance(msg.initial_width, float) and 0 < msg.initial_width <= 1.0:
+        w = int(sw * msg.initial_width)
+    else:
+        w = int(msg.initial_width or 600)
+    w = max(320, min(int(sw * 0.85), w))
+    h = int(msg.initial_height or 0)
+    if h <= 0:
+        h = 340 if msg.streaming else 180
+    h = max(110, min(int(sh * 0.72), h))
+    x = max(20, (sw - w) // 2)
+    y = max(40, int(sh * 0.14))
+    return w, h, x, y
+
+
+def _copy_clipboard(text: str) -> None:
+    try:
+        import pyclip
+        pyclip.copy(text)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class _ToastJsApi:
+    """暴露给 Toast WebView2 弹窗内部的精简 JS API"""
+
+    def __init__(self, owner: WebViewToastWindow) -> None:
+        self._owner = owner
+
+    def copy_text(self) -> bool:
+        _copy_clipboard(self._owner.text)
+        return True
+
+    def close_window(self, auto: bool = False) -> bool:
+        self._owner.close(user_initiated=not bool(auto))
+        return True
+
+
+class WebViewToastWindow:
+    """无边框置顶 WebView2 Markdown Toast 窗口"""
+
+    def __init__(self, msg: ToastMessage, *, on_closed: Optional[Callable[[], None]] = None) -> None:
+        import webview
+
+        self.msg = msg
+        self.text = str(msg.text or '')
+        self.streaming = bool(msg.streaming)
+        self._markdown = bool(msg.markdown)
+        self._duration = int(msg.duration or DEFAULT_DURATION_MS)
+        self._stop_callback = msg.stop_callback
+        self._on_closed = on_closed
+        self._finished = not self.streaming
+        self._alive = True
+        self._stop_fired = False
+        self._lock = threading.Lock()
+        self._window = None
+
+        w, h, x, y = _resolve_dimensions(msg)
+        html_doc = build_toast_document(msg)
+        js_api = _ToastJsApi(self)
+
+        # 仅当主窗口 pywebview 事件循环已在运行（webview.windows 非空）时直接创建子窗口；
+        # 若在 --no-gui 控制台模式下无活跃 GUI 循环，则记录日志并安全降级，避免阻塞或崩溃。
+        if not getattr(webview, 'windows', None):
+            logger.info(f"[Toast 控制台回退] {self.text or '(流式输出)'}")
+            self._window = None
+            return
+
+        win = webview.create_window(
+            title='CapsWriter AI Toast',
+            html=html_doc,
+            js_api=js_api,
+            width=w,
+            height=h,
+            x=x,
+            y=y,
+            frameless=True,
+            easy_drag=True,
+            on_top=True,
+            background_color=_safe_css_color(msg.bg, '#1e293b'),
+            text_select=True,
+        )
+        win.events.closed += self._handle_native_closed
+        self._window = win
+
+    def _fire_stop_once(self) -> None:
+        cb = None
+        with self._lock:
+            if not self._stop_fired and not self._finished and self._stop_callback is not None:
+                self._stop_fired = True
+                cb = self._stop_callback
+        if cb is not None:
+            try:
+                cb()
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"Toast stop_callback 执行出错: {e}")
+
+    def _handle_native_closed(self) -> None:
+        with self._lock:
+            was_alive = self._alive
+            self._alive = False
+            self._window = None
+        if was_alive:
+            self._fire_stop_once()
+            if self._on_closed is not None:
+                self._on_closed()
+
+    def is_alive(self) -> bool:
+        with self._lock:
+            return self._alive
+
+    def update_text(self, new_text: str) -> None:
+        with self._lock:
+            if not self._alive:
+                return
+            self.text = str(new_text or '')
+            win = self._window
+        if win is None:
+            return
+        safe_html = render_toast_html(self.text, markdown_enabled=self._markdown)
+        try:
+            win.evaluate_js(f'window.__cwToastUpdate && window.__cwToastUpdate({json.dumps(safe_html, ensure_ascii=False)})')
+        except Exception:  # noqa: BLE001
+            pass
+
+    def finish(self) -> None:
+        with self._lock:
+            if not self._alive:
+                return
+            self._finished = True
+            self.streaming = False
+            win = self._window
+            dur = self._duration
+        if win is None:
+            return
+        try:
+            win.evaluate_js(f'window.__cwToastFinish && window.__cwToastFinish({int(dur)})')
+        except Exception:  # noqa: BLE001
+            pass
+
+    def close(self, *, user_initiated: bool = False) -> None:
+        with self._lock:
+            if not self._alive:
+                return
+            self._alive = False
+            win, self._window = self._window, None
+        if user_initiated:
+            self._fire_stop_once()
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        if self._on_closed is not None:
+            self._on_closed()
+
 
 class ToastMessageManager:
-    """Toast 消息管理器（单例模式）
+    """
+    Toast 消息管理器（线程安全单例，零 Tkinter 依赖）
 
-    在独立的线程中运行 Tkinter 主循环，管理所有 Toast 窗口的生命周期。
-
-    Features:
-        - 单例模式，确保只有一个 Tkinter 主循环
-        - 消息队列，支持并发添加消息
-        - 活动窗口跟踪，支持流式输出更新
-        - UUID 消息标识，精确匹配和操作
+    使用单一后台工作线程串行处理创建、合并流式更新、完成倒计时与关闭指令，
+    支持通过 set_window_factory() 注入测试替身以便离线自动化验证。
     """
 
     _instance: Optional[ToastMessageManager] = None
     _lock = threading.Lock()
-    _external_root: Optional[tk.Tk] = None      # 界面模式下复用界面的 Tk 根窗口（见 use_root）
+    _window_factory: Optional[Callable[[ToastMessage, Callable[[], None]], ToastWindowHandle]] = None
 
     @classmethod
-    def use_root(cls, root: tk.Tk) -> None:
-        """
-        让 Toast 复用调用方（图形界面主线程）已有的 Tk 根窗口，不再另起一个线程跑第二个 Tk。
-
-        同一进程里有两个 Tk 解释器分处两个线程时，tkinter 里不带 master 的调用（字体、变量等）会落到
-        「默认根窗口」上，从而跨线程操作别的解释器，报「main thread is not in main loop」，Toast 弹不出来。
-        必须在界面主线程调用，且早于第一条 Toast。
-        """
+    def set_window_factory(
+        cls,
+        factory: Optional[Callable[[ToastMessage, Callable[[], None]], ToastWindowHandle]],
+    ) -> None:
+        """注入自定义窗口工厂（None 恢复默认 WebViewToastWindow），便于单元测试"""
         with cls._lock:
-            cls._instance = None
-            cls._external_root = root
-        cls()       # 立刻在当前（界面）线程里建好，免得第一条 Toast 从别的线程触发初始化
+            cls._window_factory = factory
+
+    @classmethod
+    def use_root(cls, _root: Any = None) -> None:
+        """历史兼容空方法：WebView2 架构不再需要共享 Tk 根窗口"""
+        cls()
 
     @classmethod
     def release_root(cls) -> None:
-        """界面销毁前调用：停掉队列轮询，丢掉单例"""
+        """退出时关闭所有活动 Toast 并重置单例"""
         with cls._lock:
             inst = cls._instance
-            if inst is not None:
-                inst.is_running = False
-                with inst._state_lock:
-                    for ev in inst._ready_events.values():
-                        ev.set()
-                    inst._ready_events.clear()
-                    inst._windows_by_id.clear()
             cls._instance = None
-            cls._external_root = None
+        if inst is not None:
+            inst.shutdown()
 
     def __new__(cls) -> ToastMessageManager:
         with cls._lock:
@@ -144,152 +543,63 @@ class ToastMessageManager:
     def __init__(self) -> None:
         if self._initialized:
             return
-
         self._initialized = True
         self.message_queue: Queue[Any] = Queue()
-        self.is_running = False
-        self.active_windows: List = []  # 仅在 Tk 线程读写
+        self.is_running = True
         self._state_lock = threading.Lock()
         self._windows_by_id: Dict[str, Any] = {}
         self._ready_events: Dict[str, threading.Event] = {}
-        self.root: Optional[tk.Tk] = None
 
-        if ToastMessageManager._external_root is not None:
-            # 复用界面的 Tk：本线程就是界面线程，直接用 after 轮询队列
-            self.root = ToastMessageManager._external_root
-            self.manager_thread = threading.current_thread()
-            self.is_running = True
-            self.root.after(0, self._process_queue)
-            return
-
-        # 在子线程中启动 Tkinter
         self.manager_thread = threading.Thread(
-            target=self._run_manager,
+            target=self._worker_loop,
             daemon=True,
-            name="ToastManagerThread"
+            name='ToastManagerThread',
         )
         self.manager_thread.start()
 
-    def _run_manager(self) -> None:
-        """在子线程中运行 Tkinter 主循环"""
-        # 创建隐藏的主窗口
-        self.root = tk.Tk()
-        self.root.withdraw()
-        self.root.tk.call('tk', 'scaling', TK_SCALING_FACTOR)
-
-        # 设置窗口关闭时的行为
-        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-
-        # 开始处理队列
-        self.is_running = True
-        self._process_queue()
-
-        # 启动 Tkinter 主循环
-        self.root.mainloop()
-
-    def _on_close(self) -> None:
-        """关闭所有窗口并退出"""
-        self.is_running = False
-
-        for window in self.active_windows[:]:
-            try:
-                window.window.destroy()
-            except tk.TclError:
-                pass
-
-        self.active_windows.clear()
-        with self._state_lock:
-            for ev in self._ready_events.values():
-                ev.set()
-            self._ready_events.clear()
-            self._windows_by_id.clear()
-
-        if self.root:
-            self.root.quit()
-
-    def _create_window_on_tk(self, msg: ToastMessage) -> None:
-        """在 Tk 线程中创建单个 Toast 窗口并唤醒等待者"""
+    def _create_window(self, msg: ToastMessage) -> None:
         msg_id = getattr(msg, '_id', 'unknown')
-        toast_window = None
         try:
-            WindowClass = ToastWindowLabel if msg.window_type == 'label' else ToastWindowText
-            toast_window = WindowClass(
-                self.root,
-                msg.text,
-                msg.font_size,
-                msg.font_family,
-                msg.bg,
-                msg.fg,
-                msg.duration,
-                msg.initial_width,
-                msg.initial_height,
-                streaming=msg.streaming,
-                stop_callback=msg.stop_callback,
-                markdown=msg.markdown,
-                editable=msg.editable
-            )
-            toast_window._msg_id = msg_id
-            self.active_windows.append(toast_window)
+            factory = ToastMessageManager._window_factory
+            on_closed = lambda mid=msg_id: self._remove_window_id(mid)
+            if factory is not None:
+                win = factory(msg, on_closed)
+            else:
+                win = WebViewToastWindow(msg, on_closed=on_closed)
+            setattr(win, '_msg_id', msg_id)
             with self._state_lock:
-                self._windows_by_id[msg_id] = toast_window
-
-            # 仅在顶层 Toplevel 自身销毁时移除，避免子控件（如切换 Markdown）<Destroy> 冒泡误移除
-            toast_window.window.bind(
-                '<Destroy>',
-                lambda event, w=toast_window: self._remove_window(w) if event.widget is w.window else None,
-                add='+'
-            )
+                self._windows_by_id[msg_id] = win
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"创建 Toast 窗口失败: {e}")
         finally:
             with self._state_lock:
                 ev = self._ready_events.get(msg_id)
                 if ev is not None:
                     ev.set()
 
-    def _find_window_on_tk(self, msg_id: str):
-        for window in self.active_windows:
-            if getattr(window, '_msg_id', None) == msg_id:
-                return window
-        return None
+    def _remove_window_id(self, msg_id: str) -> None:
+        with self._state_lock:
+            self._windows_by_id.pop(msg_id, None)
+            ev = self._ready_events.pop(msg_id, None)
+            if ev is not None:
+                ev.set()
 
-    def _update_window_on_tk(self, msg_id: str, new_text: str) -> None:
-        window = self._find_window_on_tk(msg_id)
-        if window is None:
-            logger.warning(f"未找到消息 ID: {msg_id[:8]}")
-            return
-        if self._window_exists(window):
-            window.update_text(new_text)
+    def _worker_loop(self) -> None:
+        while self.is_running:
+            try:
+                first = self.message_queue.get(timeout=0.1)
+            except Empty:
+                continue
 
-    def _finish_window_on_tk(self, msg_id: str) -> None:
-        window = self._find_window_on_tk(msg_id)
-        if window is None:
-            logger.warning(f"未找到消息 ID: {msg_id[:8]}")
-            return
-        if self._window_exists(window) and window.streaming:
-            window.finish()
-
-    def _close_window_on_tk(self, msg_id: str) -> None:
-        window = self._find_window_on_tk(msg_id)
-        if window is None:
-            logger.warning(f"未找到消息 ID: {msg_id[:8]}")
-            return
-        try:
-            window.window.destroy()
-        except tk.TclError:
-            pass
-        self._remove_window(window)
-
-    def _process_queue(self) -> None:
-        """在 Tk 线程中串行处理队列中的创建/更新/完成/关闭指令"""
-        try:
-            batch = []
-            for _ in range(64):
+            batch = [first]
+            for _ in range(63):
                 try:
                     batch.append(self.message_queue.get_nowait())
                 except Empty:
                     break
 
-            # 合并同一窗口连续的流式 update 指令，减少高频率输出时的 Tk 重绘压力
-            coalesced = []
+            # 合并同一窗口连续的流式 update 指令，减轻高频率输出时的渲染压力
+            coalesced: List[Any] = []
             for item in batch:
                 if (
                     isinstance(item, tuple)
@@ -304,124 +614,82 @@ class ToastMessageManager:
                     coalesced.append(item)
 
             for item in coalesced:
+                if item == ('__stop__',):
+                    self.is_running = False
+                    break
                 try:
                     if isinstance(item, ToastMessage):
-                        self._create_window_on_tk(item)
+                        self._create_window(item)
                     elif isinstance(item, tuple) and item:
                         op = item[0]
                         if op == 'create':
-                            self._create_window_on_tk(item[1])
+                            self._create_window(item[1])
                         elif op == 'update':
-                            self._update_window_on_tk(item[1], item[2])
+                            self._handle_update(item[1], item[2])
                         elif op == 'finish':
-                            self._finish_window_on_tk(item[1])
+                            self._handle_finish(item[1])
                         elif op == 'close':
-                            self._close_window_on_tk(item[1])
-                except Exception as e:
-                    logger.warning(f"处理 Toast 指令时出错: {e}")
+                            self._handle_close(item[1])
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"处理 Toast 指令出错: {e}")
 
-            # 清理已销毁的窗口
-            alive = []
-            dead = []
-            for w in self.active_windows:
-                if self._window_exists(w):
-                    alive.append(w)
-                else:
-                    dead.append(w)
-            self.active_windows = alive
-            if dead:
-                with self._state_lock:
-                    for w in dead:
-                        mid = getattr(w, '_msg_id', None)
-                        if mid is not None:
-                            self._windows_by_id.pop(mid, None)
-                            ev = self._ready_events.pop(mid, None)
-                            if ev is not None:
-                                ev.set()
+    def _handle_update(self, msg_id: str, new_text: str) -> None:
+        with self._state_lock:
+            win = self._windows_by_id.get(msg_id)
+        if win is not None and win.is_alive():
+            win.update_text(new_text)
 
-        except Exception as e:
-            logger.warning(f"处理队列消息时出错: {e}")
+    def _handle_finish(self, msg_id: str) -> None:
+        with self._state_lock:
+            win = self._windows_by_id.get(msg_id)
+        if win is not None and win.is_alive() and getattr(win, 'streaming', False):
+            win.finish()
 
-        # 继续处理队列
-        if self.is_running and self.root:
+    def _handle_close(self, msg_id: str) -> None:
+        with self._state_lock:
+            win = self._windows_by_id.pop(msg_id, None)
+            ev = self._ready_events.pop(msg_id, None)
+            if ev is not None:
+                ev.set()
+        if win is not None:
             try:
-                self.root.after(QUEUE_POLL_INTERVAL_MS, self._process_queue)
-            except tk.TclError:
-                self.is_running = False
+                win.close(user_initiated=False)
+            except Exception:  # noqa: BLE001
+                pass
 
-    def _window_exists(self, window) -> bool:
-        """检查窗口是否存在（仅在 Tk 线程调用）"""
-        try:
-            return bool(window.window.winfo_exists())
-        except tk.TclError:
-            return False
+    def shutdown(self) -> None:
+        self.is_running = False
+        self.message_queue.put(('__stop__',))
+        with self._state_lock:
+            wins = list(self._windows_by_id.values())
+            self._windows_by_id.clear()
+            for ev in self._ready_events.values():
+                ev.set()
+            self._ready_events.clear()
+        for w in wins:
+            try:
+                w.close(user_initiated=False)
+            except Exception:  # noqa: BLE001
+                pass
 
-    def _remove_window(self, window) -> None:
-        """从活动窗口列表中移除窗口（仅在 Tk 线程调用）"""
-        if window in self.active_windows:
-            self.active_windows.remove(window)
-        mid = getattr(window, '_msg_id', None)
-        if mid is not None:
-            with self._state_lock:
-                self._windows_by_id.pop(mid, None)
-                ev = self._ready_events.pop(mid, None)
-                if ev is not None:
-                    ev.set()
-
-    def add_message(self, msg: ToastMessage) -> Optional[str]:
-        """添加 ToastMessage 对象到队列（线程安全）
-
-        Args:
-            msg: Toast 消息配置对象
-
-        Returns:
-            消息唯一标识符（用于后续更新、完成、关闭操作）
-        """
-        import uuid
+    def add_message(self, msg: ToastMessage) -> str:
         msg_id = str(uuid.uuid4())
-        msg._id = msg_id  # 添加唯一标识符
+        msg._id = msg_id
         with self._state_lock:
             self._ready_events[msg_id] = threading.Event()
         self.message_queue.put(msg)
         return msg_id
 
     def update_toast(self, msg_id: str, new_text: str) -> None:
-        """更新指定 ID 的 Toast 文字（线程安全，统一投递至 Tk 线程执行）
-
-        Args:
-            msg_id: 消息唯一标识符
-            new_text: 新的完整文本内容
-        """
         self.message_queue.put(('update', msg_id, new_text))
 
     def finish_toast(self, msg_id: str) -> None:
-        """完成指定 ID 的 Toast 的流式输出（线程安全，统一投递至 Tk 线程执行）
-
-        Args:
-            msg_id: 消息唯一标识符
-        """
         self.message_queue.put(('finish', msg_id))
 
     def close_toast(self, msg_id: str) -> None:
-        """关闭指定 ID 的 Toast（线程安全，统一投递至 Tk 线程执行）
-
-        Args:
-            msg_id: 消息唯一标识符
-        """
         self.message_queue.put(('close', msg_id))
 
-    async def wait_for_window(self, msg_id: str, timeout: float = 1.0) -> Optional[ToastWindowBase]:
-        """异步等待指定 ID 的窗口创建完成（使用 threading.Event 同步，不跨线程遍历 Tk 状态）
-
-        Args:
-            msg_id: 消息唯一标识符
-            timeout: 超时时间（秒）
-
-        Returns:
-            窗口对象，如果超时或创建失败则返回 None
-        """
-        import asyncio
-
+    async def wait_for_window(self, msg_id: str, timeout: float = 1.0) -> Optional[Any]:
         with self._state_lock:
             existing = self._windows_by_id.get(msg_id)
             if existing is not None:

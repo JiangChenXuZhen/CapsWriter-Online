@@ -13,11 +13,13 @@
 # 参数：
 #   -ConfigOnly    不重新编译 exe，只把 LLM\、config_client.py、图标等散文件同步到 runtime
 #   -SyncStage     不重新编译，把上次留在 dist_stage\ 里的产物同步到 runtime
+#   -SkipWebBuild  跳过前端 ui-web\ 打包（要求 ui-web\dist\index.html 已存在）
 #   -StopRunning   runtime 里的 exe 正在运行时先将它关闭；不加则报错退出
 #   -KeepStage     打包同步完成后保留 build\ 和 dist_stage\ 临时目录（默认自动清理）
 param(
     [Alias('LooseOnly')][switch]$ConfigOnly,
     [switch]$SyncStage,
+    [switch]$SkipWebBuild,
     [switch]$StopRunning,
     [switch]$KeepStage
 )
@@ -43,16 +45,35 @@ if ((Split-Path -Leaf $srcRoot) -eq 'src') {
 }
 
 if (-not ($ConfigOnly -or $SyncStage)) {
+    # 0) 编译 WebView2 前端产物（ui-web\dist\）
+    $webDir = Join-Path $srcRoot 'ui-web'
+    $webDist = Join-Path $webDir 'dist'
+    if (-not $SkipWebBuild) {
+        if (-not (Test-Path (Join-Path $webDir 'package.json'))) {
+            throw "未找到前端工程：$webDir\package.json"
+        }
+        if (-not (Test-Path (Join-Path $webDir 'node_modules'))) {
+            & npm --prefix $webDir ci
+            if ($LASTEXITCODE -ne 0) { throw "安装前端依赖失败（npm ci 退出码 $LASTEXITCODE）" }
+        }
+        & npm --prefix $webDir run build
+        if ($LASTEXITCODE -ne 0) { throw "构建前端产物失败（npm run build 退出码 $LASTEXITCODE）" }
+    }
+    if (-not (Test-Path (Join-Path $webDist 'index.html'))) {
+        throw "未找到前端构建产物：$webDist\index.html（请先运行 npm --prefix ui-web run build）"
+    }
+
     # 1) 扫描源码（core/ LLM/ config_client.py）里 import 的全部标准库 + 第三方模块
     $hidden = @(& $py scripts\list_imports.py | Where-Object { $_ })
-    # 2) 运行时动态加载的后端 / 平台实现
+    # 2) 运行时动态加载的后端 / 平台实现（已全面迁移至 WebView2，不再包含 Tkinter）
     $hidden += @(
         'logging.handlers', 'h2', 'hpack', 'hyperframe', 'websockets', 'websockets.asyncio.client', 'websockets.protocol',
-        'dotenv', 'sv_ttk',
-        'tkinter', 'tkinter.ttk', 'tkinter.filedialog', 'tkinter.messagebox', 'tkinter.simpledialog',
+        'dotenv', 'markdown',
+        'webview', 'webview.platforms.edgechromium', 'webview.platforms.winforms',
+        'pythonnet', 'clr_loader', 'bottle', 'proxy_tools',
         'multiprocessing.connection', 'winreg',
         'pynput.keyboard._win32', 'pynput.mouse._win32', 'pystray._win32',
-        'PIL.ImageTk', 'PIL.ImageGrab', 'win32api', 'win32con', 'win32clipboard', 'pywintypes',
+        'win32api', 'win32con', 'win32clipboard', 'pywintypes',
         'google.genai.live'
     )
     $hidden = $hidden | Sort-Object -Unique
@@ -71,13 +92,18 @@ if (-not ($ConfigOnly -or $SyncStage)) {
         '--distpath', 'dist_stage', '--workpath', 'build', '--specpath', 'build',
         '--icon', (Resolve-Path 'assets\icon.ico').Path,
         '--version-file', $versionInfoPath,
+        '--add-data', ((Resolve-Path 'ui-web\dist').Path + ';ui-web\dist'),
         '--collect-submodules', 'core', '--collect-data', 'core',
         '--exclude-module', 'core.client.hotword.hotword_standalone',
         '--exclude-module', 'core.client.hotword.hotword_generate_nb',
         '--exclude-module', 'google.genai.tests', '--exclude-module', 'pytest',
         '--exclude-module', 'config_client', '--exclude-module', 'LLM',
-        '--collect-data', 'pypinyin', '--collect-data', 'sv_ttk',
-        '--collect-all', 'google.genai', '--collect-all', 'tkhtmlview'
+        '--exclude-module', 'tkinter', '--exclude-module', '_tkinter',
+        '--collect-data', 'pypinyin',
+        '--collect-all', 'google.genai',
+        '--collect-all', 'webview',
+        '--collect-all', 'pythonnet',
+        '--collect-all', 'clr_loader'
     )
     foreach ($m in $hidden) { $piArgs += @('--hidden-import', $m) }
 

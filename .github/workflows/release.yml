@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional override version string (e.g. 1.0.0); defaults to config_client.__version__'
+        description: 'Optional override version string (e.g. 1.1.0); defaults to config_client.__version__'
         required: false
         default: ''
 
@@ -34,6 +34,19 @@ jobs:
           cache: 'pip'
           cache-dependency-path: 'requirements-dev.txt'
 
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'ui-web/package-lock.json'
+
+      - name: Build WebView2 frontend (ui-web)
+        shell: pwsh
+        run: |
+          npm --prefix ui-web ci
+          npm --prefix ui-web run build
+
       - name: Create virtual environment and install dependencies
         shell: pwsh
         run: |
@@ -51,15 +64,14 @@ jobs:
           ALL_PROXY: ''
           SSLKEYLOGFILE: ''
         run: |
-          # 非交互式 Windows runner 下 Tk Toplevel.winfo_viewable() 恒为 0，故跳过 test_caption_* UI 可见性用例
-          .\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -v -m "not integration" -k "not test_caption_" --tb=short
+          .\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider -v -m "not integration" --tb=short
 
       - name: Build Windows executable via build_exe.ps1
         shell: pwsh
         env:
           GITHUB_REF_NAME: ${{ inputs.version != '' && inputs.version || github.ref_name }}
         run: |
-          powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
+          powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1 -SkipWebBuild
 
       - name: Package release archive
         shell: pwsh

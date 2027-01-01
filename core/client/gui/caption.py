@@ -1,39 +1,251 @@
 # coding: utf-8
 """
-录音时的屏幕提示（悬浮小条）
+原生 Win32 分层窗口「正在听…」悬浮条（零 Tkinter 依赖）
 
-按住说话期间在屏幕下方显示「● 正在听…」，松手后显示「识别中…」，结果上屏后消失；
+按住说话期间在屏幕下方居中显示「● 正在听…」，松手后显示「识别中…」，结果上屏后消失；
 「实时字幕」模式下，Live 返回的临时识别文本会边说边显示在这里。
 
-窗口不抢焦点、鼠标可穿透：识别结果还要打到用户原来的输入框里，提示条绝不能把焦点拿走。
-短按（不足触发阈值，通常是正常敲了一下 CapsLock）不会闪一下：按下超过阈值才显示。
+实现要点：
+1. 纯 64 位安全 ctypes Win32 API（RegisterClassExW / CreateWindowExW / UpdateLayeredWindow /
+   CreateDIBSection / GetMessageW / PostMessageW）+ Pillow 2x 超采样抗锯齿圆角胶囊与文字。
+2. 窗口样式严格包含 WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_TOPMOST：
+   绝不抢焦点、鼠标穿透、不进入任务栏或 Alt+Tab。
+3. 跟随当前 WinUI 3 / Material 3 主题底色、描边与 DWM 动态强调色细条，热切主题实时生效。
+4. 独立轻量 Win32 消息泵线程，销毁时完整释放所有 GDI 位图/DC 与 HWND 句柄，杜绝句柄泄漏。
 """
 
 from __future__ import annotations
 
 import ctypes
-import tkinter as tk
-from typing import Optional
+from ctypes import wintypes
+import os
+from pathlib import Path
+import queue
+import sys
+import threading
+from typing import List, Optional, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from config_client import ClientConfig as Config
 
 from .. import logger
-from .bridge import UiBridge
-from .theme import Palette, _blend, font, s
-from .win32_utils import add_window_exstyle, set_rounded_window_region
-
-GWL_EXSTYLE = -20
-WS_EX_TRANSPARENT = 0x00000020      # 鼠标穿透
-WS_EX_TOOLWINDOW = 0x00000080       # 不出现在任务栏 / Alt+Tab
-WS_EX_NOACTIVATE = 0x08000000       # 点击或显示都不激活（不抢焦点）
+from .theme import Palette, _blend, resolve_palette
 
 MODE_OFF, MODE_STATUS, MODE_LIVE = 'off', 'status', 'live'
 SHOW_DELAY_MS = 350                 # 略大于触发阈值（Config.threshold 默认 0.3s）
 PROCESSING_TIMEOUT_MS = 10000       # 松手后最多显示这么久「识别中…」，防止结果丢了条子一直挂着
 HIDE_DELAY_MS = 250
-PRECREATE_MS = 1500
 NOTICE_MS = 2800                    # 一行提示（静音 / 云端忙 / 网络失败）停留时间
-NOTICE_COLORS = {'warn': '#f59e0b', 'error': '#ef4444'}      # 兼容引用；运行时优先取当前主题的 warn / bad
+NOTICE_COLORS = {'warn': '#f59e0b', 'error': '#ef4444'}
+
+# Win32 窗口样式与消息常量
+WS_POPUP = 0x80000000
+WS_EX_TOPMOST = 0x00000008
+WS_EX_TRANSPARENT = 0x00000020      # 鼠标穿透
+WS_EX_TOOLWINDOW = 0x00000080       # 不出现在任务栏 / Alt+Tab
+WS_EX_LAYERED = 0x00080000          # 分层窗口（每像素 Alpha 真透明抗锯齿）
+WS_EX_NOACTIVATE = 0x08000000       # 点击或显示都不激活（不抢焦点）
+CAPTION_EX_STYLE = (
+    WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_TOPMOST
+)
+
+SW_HIDE = 0
+SW_SHOWNOACTIVATE = 4
+ULW_ALPHA = 0x00000002
+AC_SRC_OVER = 0x00
+AC_SRC_ALPHA = 0x01
+BI_RGB = 0
+DIB_RGB_COLORS = 0
+SPI_GETWORKAREA = 0x0030
+SM_CXSCREEN = 0
+SM_CYSCREEN = 1
+
+WM_DESTROY = 0x0002
+WM_CLOSE = 0x0010
+WM_APP_SYNC = 0x8001
+ERROR_CLASS_ALREADY_EXISTS = 1410
+
+LRESULT = ctypes.c_ssize_t
+WPARAM = ctypes.c_size_t
+LPARAM = ctypes.c_ssize_t
+WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, WPARAM, LPARAM)
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [('x', ctypes.c_long), ('y', ctypes.c_long)]
+
+
+class _SIZE(ctypes.Structure):
+    _fields_ = [('cx', ctypes.c_long), ('cy', ctypes.c_long)]
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ('left', ctypes.c_long),
+        ('top', ctypes.c_long),
+        ('right', ctypes.c_long),
+        ('bottom', ctypes.c_long),
+    ]
+
+
+class _BLENDFUNCTION(ctypes.Structure):
+    _fields_ = [
+        ('BlendOp', ctypes.c_ubyte),
+        ('BlendFlags', ctypes.c_ubyte),
+        ('SourceConstantAlpha', ctypes.c_ubyte),
+        ('AlphaFormat', ctypes.c_ubyte),
+    ]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ('biSize', wintypes.DWORD),
+        ('biWidth', ctypes.c_long),
+        ('biHeight', ctypes.c_long),
+        ('biPlanes', wintypes.WORD),
+        ('biBitCount', wintypes.WORD),
+        ('biCompression', wintypes.DWORD),
+        ('biSizeImage', wintypes.DWORD),
+        ('biXPelsPerMeter', ctypes.c_long),
+        ('biYPelsPerMeter', ctypes.c_long),
+        ('biClrUsed', wintypes.DWORD),
+        ('biClrImportant', wintypes.DWORD),
+    ]
+
+
+class _BITMAPINFO(ctypes.Structure):
+    _fields_ = [
+        ('bmiHeader', _BITMAPINFOHEADER),
+        ('bmiColors', wintypes.DWORD * 1),
+    ]
+
+
+class _WNDCLASSEXW(ctypes.Structure):
+    _fields_ = [
+        ('cbSize', wintypes.UINT),
+        ('style', wintypes.UINT),
+        ('lpfnWndProc', WNDPROC),
+        ('cbClsExtra', ctypes.c_int),
+        ('cbWndExtra', ctypes.c_int),
+        ('hInstance', wintypes.HINSTANCE),
+        ('hIcon', wintypes.HICON),
+        ('hCursor', wintypes.HICON),
+        ('hbrBackground', wintypes.HBRUSH),
+        ('lpszMenuName', wintypes.LPCWSTR),
+        ('lpszClassName', wintypes.LPCWSTR),
+        ('hIconSm', wintypes.HICON),
+    ]
+
+
+_WIN32_CONFIGURED = False
+_WIN32_LOCK = threading.Lock()
+
+
+def _configure_caption_win32():
+    """显式声明 64 位安全的 Win32 GDI / 分层窗口 API 签名（幂等）"""
+    global _WIN32_CONFIGURED
+    if sys.platform != 'win32':
+        return None, None, None
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    kernel32 = ctypes.windll.kernel32
+    with _WIN32_LOCK:
+        if not _WIN32_CONFIGURED:
+            kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+            kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+            kernel32.GetLastError.argtypes = []
+            kernel32.GetLastError.restype = wintypes.DWORD
+
+            user32.RegisterClassExW.argtypes = [ctypes.POINTER(_WNDCLASSEXW)]
+            user32.RegisterClassExW.restype = wintypes.ATOM
+
+            user32.CreateWindowExW.argtypes = [
+                wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+            ]
+            user32.CreateWindowExW.restype = wintypes.HWND
+
+            user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, WPARAM, LPARAM]
+            user32.DefWindowProcW.restype = LRESULT
+
+            user32.DestroyWindow.argtypes = [wintypes.HWND]
+            user32.DestroyWindow.restype = wintypes.BOOL
+
+            user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.ShowWindow.restype = wintypes.BOOL
+
+            user32.UpdateLayeredWindow.argtypes = [
+                wintypes.HWND, wintypes.HDC, ctypes.POINTER(_POINT), ctypes.POINTER(_SIZE),
+                wintypes.HDC, ctypes.POINTER(_POINT), wintypes.COLORREF,
+                ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD,
+            ]
+            user32.UpdateLayeredWindow.restype = wintypes.BOOL
+
+            user32.GetMessageW.argtypes = [
+                ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT,
+            ]
+            user32.GetMessageW.restype = ctypes.c_int
+
+            user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+            user32.TranslateMessage.restype = wintypes.BOOL
+
+            user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+            user32.DispatchMessageW.restype = LRESULT
+
+            user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, WPARAM, LPARAM]
+            user32.PostMessageW.restype = wintypes.BOOL
+
+            user32.PostQuitMessage.argtypes = [ctypes.c_int]
+            user32.PostQuitMessage.restype = None
+
+            user32.GetDC.argtypes = [wintypes.HWND]
+            user32.GetDC.restype = wintypes.HDC
+
+            user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+            user32.ReleaseDC.restype = ctypes.c_int
+
+            user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+            user32.GetSystemMetrics.restype = ctypes.c_int
+
+            user32.SystemParametersInfoW.argtypes = [
+                wintypes.UINT, wintypes.UINT, wintypes.LPVOID, wintypes.UINT,
+            ]
+            user32.SystemParametersInfoW.restype = wintypes.BOOL
+
+            if hasattr(user32, 'GetDpiForSystem'):
+                user32.GetDpiForSystem.argtypes = []
+                user32.GetDpiForSystem.restype = wintypes.UINT
+
+            gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+            gdi32.CreateCompatibleDC.restype = wintypes.HDC
+
+            gdi32.DeleteDC.argtypes = [wintypes.HDC]
+            gdi32.DeleteDC.restype = wintypes.BOOL
+
+            gdi32.CreateDIBSection.argtypes = [
+                wintypes.HDC, ctypes.POINTER(_BITMAPINFO), wintypes.UINT,
+                ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
+            ]
+            gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+
+            gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+            gdi32.SelectObject.restype = wintypes.HGDIOBJ
+
+            gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+            gdi32.DeleteObject.restype = wintypes.BOOL
+
+            _WIN32_CONFIGURED = True
+    return user32, gdi32, kernel32
+
+
+def _hex_rgba(color: str, alpha: int = 255) -> Tuple[int, int, int, int]:
+    c = (color or '#202020').lstrip('#')
+    if len(c) != 6:
+        return (32, 32, 32, alpha)
+    return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), int(alpha))
 
 
 def _caption_colors(pal: Palette) -> dict:
@@ -55,190 +267,556 @@ def _caption_colors(pal: Palette) -> dict:
     }
 
 
+def _load_font(px: int) -> ImageFont.ImageFont:
+    """优先加载 Windows 清晰中英文字体（Microsoft YaHei UI / Segoe UI），失败回退 Pillow 默认字体"""
+    win_dir = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'
+    candidates = (
+        win_dir / 'msyh.ttc',
+        win_dir / 'msyhl.ttc',
+        win_dir / 'segoeui.ttf',
+        win_dir / 'arial.ttf',
+    )
+    for path in candidates:
+        if path.is_file():
+            try:
+                return ImageFont.truetype(str(path), size=max(10, int(px)))
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_w: int) -> List[str]:
+    """按像素宽度将单行或多行文字温和断行，避免实时字幕超宽裁切"""
+    lines: List[str] = []
+    for para in (text or '').splitlines() or ['']:
+        if not para:
+            lines.append('')
+            continue
+        cur = ''
+        for ch in para:
+            cand = cur + ch
+            bbox = draw.textbbox((0, 0), cand, font=font)
+            if cur and (bbox[2] - bbox[0]) > max_w:
+                lines.append(cur)
+                cur = ch
+            else:
+                cur = cand
+        if cur:
+            lines.append(cur)
+    return lines or ['']
+
+
+def render_caption_bitmap(
+    text: str,
+    palette: Palette,
+    *,
+    notice: bool = False,
+    notice_level: str = 'warn',
+    processing: bool = False,
+    scale: float = 1.0,
+    max_width: int = 760,
+) -> Image.Image:
+    """
+    用 Pillow 2x 超采样渲染真透明抗锯齿圆角悬浮胶囊（返回 RGBA Image）。
+    纯函数设计，供原生分层窗口推送与离线单元测试共同调用。
+    """
+    sc = max(0.75, float(scale or 1.0))
+    ss = 2  # 2x 超采样保证圆角与文字边缘极致顺滑
+    c = _caption_colors(palette)
+
+    if notice:
+        fg_hex = c['error'] if notice_level == 'error' else c['warn']
+        stripe_hex = fg_hex
+    elif processing:
+        fg_hex = c['fg']
+        stripe_hex = c['muted']
+    else:
+        fg_hex = c['fg']
+        stripe_hex = c['accent']
+
+    font_px = max(12, int(round(15 * sc)))
+    font_hi = _load_font(font_px * ss)
+
+    pad_x = int(round(16 * sc))
+    pad_y = int(round(10 * sc))
+    stripe_w = max(3, int(round(4 * sc)))
+    stripe_gap = int(round(10 * sc))
+    border_w = max(1, int(round(1 * sc)))
+    margin = int(round(4 * sc))  # 预留微小柔边余量，防圆角抗锯齿被裁切
+    max_text_w = max(120, int(round(max_width * sc)) - (pad_x * 2 + stripe_w + stripe_gap + margin * 2))
+
+    # 测量换行后的精确文本包围盒
+    probe_img = Image.new('RGBA', (8, 8), (0, 0, 0, 0))
+    probe_draw = ImageDraw.Draw(probe_img)
+    lines = _wrap_text(probe_draw, text or '● 正在听…', font_hi, max_text_w * ss)
+    line_heights: List[int] = []
+    max_line_w = 0
+    for ln in lines:
+        bbox = probe_draw.textbbox((0, 0), ln or ' ', font=font_hi)
+        max_line_w = max(max_line_w, bbox[2] - bbox[0])
+        line_heights.append(max(font_px * ss, bbox[3] - bbox[1]))
+    line_gap_hi = int(round(5 * sc * ss))
+    total_text_h_hi = sum(line_heights) + line_gap_hi * max(0, len(lines) - 1)
+
+    content_w = int(round(max_line_w / ss))
+    content_h = int(round(total_text_h_hi / ss))
+
+    pill_w = max(int(round(120 * sc)), content_w + pad_x * 2 + stripe_w + stripe_gap)
+    pill_h = max(int(round(42 * sc)), content_h + pad_y * 2)
+    img_w = pill_w + margin * 2
+    img_h = pill_h + margin * 2
+
+    hi = Image.new('RGBA', (img_w * ss, img_h * ss), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(hi)
+
+    radius = int(round((16 if palette.kind == 'm3' else 10) * sc))
+    radius = min(radius, pill_h // 2)
+
+    x0 = margin * ss
+    y0 = margin * ss
+    x1 = (margin + pill_w) * ss - 1
+    y1 = (margin + pill_h) * ss - 1
+
+    # 柔和外阴影层
+    shadow_alpha = 46 if not palette.dark else 84
+    draw.rounded_rectangle(
+        [x0, y0 + int(round(2 * sc * ss)), x1, y1 + int(round(2 * sc * ss))],
+        radius=radius * ss,
+        fill=(0, 0, 0, shadow_alpha),
+    )
+
+    # 胶囊主体 + 1px 主题强调描边
+    draw.rounded_rectangle(
+        [x0, y0, x1, y1],
+        radius=radius * ss,
+        fill=_hex_rgba(c['bg'], 244),
+        outline=_hex_rgba(c['border'], 235),
+        width=max(1, border_w * ss),
+    )
+
+    # 左侧圆角强调色细条（状态一目了然）
+    sx0 = (margin + int(round(10 * sc))) * ss
+    sy0 = (margin + int(round(9 * sc))) * ss
+    sx1 = sx0 + stripe_w * ss
+    sy1 = (margin + pill_h - int(round(9 * sc))) * ss
+    if sy1 > sy0:
+        draw.rounded_rectangle(
+            [sx0, sy0, sx1, sy1],
+            radius=max(2, (stripe_w * ss) // 2),
+            fill=_hex_rgba(stripe_hex, 255),
+        )
+
+    # 绘制文字（垂直居中）
+    tx = sx1 + stripe_gap * ss
+    ty = y0 + max(0, ((y1 - y0) - total_text_h_hi) // 2) - int(round(1 * sc * ss))
+    fg_rgba = _hex_rgba(fg_hex, 255)
+    for ln, lh in zip(lines, line_heights):
+        draw.text((tx, ty), ln, font=font_hi, fill=fg_rgba)
+        ty += lh + line_gap_hi
+
+    return hi.resize((img_w, img_h), Image.Resampling.LANCZOS)
+
+
+def rgba_to_premultiplied_bgra(img: Image.Image) -> bytes:
+    """将 RGBA Image 转换为 Win32 UpdateLayeredWindow 所需的预乘 Alpha BGRA 字节流"""
+    rgba = img if img.mode == 'RGBA' else img.convert('RGBA')
+    arr = np.asarray(rgba, dtype=np.uint16)
+    a = arr[:, :, 3:4]
+    premul_rgb = (arr[:, :, :3] * a + 127) // 255
+    bgra = np.empty((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
+    bgra[:, :, 0] = premul_rgb[:, :, 2]  # B
+    bgra[:, :, 1] = premul_rgb[:, :, 1]  # G
+    bgra[:, :, 2] = premul_rgb[:, :, 0]  # R
+    bgra[:, :, 3] = a[:, :, 0]           # A
+    return bgra.tobytes()
+
+
+class _NativeLayeredHost:
+    """
+    独立轻量 Win32 分层窗口消息泵线程。
+    仅在需要绘制/显示时通过 PostMessageW(WM_APP_SYNC) 唤醒，空闲 0 CPU 占用；
+    退出时严格清理所有 GDI 位图/DC 与 HWND。
+    """
+
+    CLASS_NAME = 'CapsWriterNativeCaptionOverlay'
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: Optional[Tuple[bool, Optional[Image.Image]]] = None
+        self._hwnd: Optional[int] = None
+        self._ready = threading.Event()
+        self._stopped = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._wndproc_ref = None  # 防止 WNDPROC 回调被 GC 回收
+
+    def ensure_started(self) -> bool:
+        if sys.platform != 'win32':
+            return False
+        with self._lock:
+            if self._stopped.is_set():
+                return False
+            if self._thread is not None and self._thread.is_alive():
+                return bool(self._hwnd)
+            self._ready.clear()
+            self._thread = threading.Thread(target=self._run, name='CaptionWin32', daemon=True)
+            self._thread.start()
+        self._ready.wait(2.0)
+        return bool(self._hwnd)
+
+    @property
+    def hwnd(self) -> Optional[int]:
+        return self._hwnd
+
+    def present(self, image: Image.Image) -> None:
+        if not self.ensure_started():
+            return
+        with self._lock:
+            self._pending = (True, image)
+            hwnd = self._hwnd
+        if hwnd:
+            user32, _, _ = _configure_caption_win32()
+            if user32 is not None:
+                user32.PostMessageW(hwnd, WM_APP_SYNC, 0, 0)
+
+    def hide(self) -> None:
+        with self._lock:
+            hwnd = self._hwnd
+            if not hwnd:
+                self._pending = (False, None)
+                return
+            self._pending = (False, None)
+        user32, _, _ = _configure_caption_win32()
+        if user32 is not None:
+            user32.PostMessageW(hwnd, WM_APP_SYNC, 0, 0)
+
+    def destroy(self) -> None:
+        self._stopped.set()
+        with self._lock:
+            hwnd = self._hwnd
+            thread = self._thread
+        if hwnd:
+            try:
+                user32, _, _ = _configure_caption_win32()
+                if user32 is not None:
+                    user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+            except Exception:  # noqa: BLE001
+                pass
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+
+    def _work_area(self, user32) -> Tuple[int, int, int, int]:
+        rect = _RECT()
+        if user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+            return rect.left, rect.top, rect.right, rect.bottom
+        return 0, 0, int(user32.GetSystemMetrics(SM_CXSCREEN) or 1920), int(user32.GetSystemMetrics(SM_CYSCREEN) or 1080)
+
+    def _dpi_scale(self, user32) -> float:
+        if hasattr(user32, 'GetDpiForSystem'):
+            try:
+                dpi = int(user32.GetDpiForSystem() or 96)
+                if dpi > 0:
+                    return dpi / 96.0
+            except Exception:  # noqa: BLE001
+                pass
+        return 1.0
+
+    def _apply_pending(self, user32, gdi32, hwnd: int) -> None:
+        with self._lock:
+            item = self._pending
+            self._pending = None
+        if item is None:
+            return
+        visible, img = item
+        if not visible or img is None:
+            user32.ShowWindow(hwnd, SW_HIDE)
+            return
+
+        w, h = img.size
+        raw = rgba_to_premultiplied_bgra(img)
+
+        left, top, right, bottom = self._work_area(user32)
+        scale = self._dpi_scale(user32)
+        x = left + max(0, ((right - left) - w) // 2)
+        y = max(top + 8, bottom - h - int(round(72 * scale)))
+
+        screen_dc = user32.GetDC(None)
+        if not screen_dc:
+            return
+        mem_dc = None
+        hbitmap = None
+        old_obj = None
+        try:
+            mem_dc = gdi32.CreateCompatibleDC(screen_dc)
+            if not mem_dc:
+                return
+            bmi = _BITMAPINFO()
+            bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+            bmi.bmiHeader.biWidth = w
+            bmi.bmiHeader.biHeight = -h  # 负高度 = Top-Down DIB
+            bmi.bmiHeader.biPlanes = 1
+            bmi.bmiHeader.biBitCount = 32
+            bmi.bmiHeader.biCompression = BI_RGB
+
+            bits = ctypes.c_void_p()
+            hbitmap = gdi32.CreateDIBSection(
+                mem_dc, ctypes.byref(bmi), DIB_RGB_COLORS, ctypes.byref(bits), None, 0
+            )
+            if not hbitmap or not bits.value:
+                return
+            ctypes.memmove(bits.value, raw, len(raw))
+            old_obj = gdi32.SelectObject(mem_dc, hbitmap)
+
+            pt_dst = _POINT(x, y)
+            pt_src = _POINT(0, 0)
+            sz = _SIZE(w, h)
+            blend = _BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)
+
+            user32.UpdateLayeredWindow(
+                hwnd,
+                screen_dc,
+                ctypes.byref(pt_dst),
+                ctypes.byref(sz),
+                mem_dc,
+                ctypes.byref(pt_src),
+                0,
+                ctypes.byref(blend),
+                ULW_ALPHA,
+            )
+            user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+        finally:
+            if mem_dc and old_obj:
+                gdi32.SelectObject(mem_dc, old_obj)
+            if hbitmap:
+                gdi32.DeleteObject(hbitmap)
+            if mem_dc:
+                gdi32.DeleteDC(mem_dc)
+            user32.ReleaseDC(None, screen_dc)
+
+    def _run(self) -> None:
+        user32, gdi32, kernel32 = _configure_caption_win32()
+        if user32 is None or gdi32 is None or kernel32 is None:
+            self._ready.set()
+            return
+
+        hinstance = kernel32.GetModuleHandleW(None)
+
+        def _wndproc(hwnd, msg, wparam, lparam):
+            if msg == WM_APP_SYNC:
+                try:
+                    self._apply_pending(user32, gdi32, hwnd)
+                except Exception as e:  # noqa: BLE001
+                    logger.debug(f"原生悬浮条刷新失败: {e}")
+                return 0
+            if msg == WM_CLOSE:
+                user32.DestroyWindow(hwnd)
+                return 0
+            if msg == WM_DESTROY:
+                user32.PostQuitMessage(0)
+                return 0
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        self._wndproc_ref = WNDPROC(_wndproc)
+        wc = _WNDCLASSEXW()
+        wc.cbSize = ctypes.sizeof(_WNDCLASSEXW)
+        wc.lpfnWndProc = self._wndproc_ref
+        wc.hInstance = hinstance
+        wc.lpszClassName = self.CLASS_NAME
+
+        atom = user32.RegisterClassExW(ctypes.byref(wc))
+        if not atom and kernel32.GetLastError() != ERROR_CLASS_ALREADY_EXISTS:
+            logger.debug("注册悬浮条窗口类失败")
+            self._ready.set()
+            return
+
+        hwnd = user32.CreateWindowExW(
+            CAPTION_EX_STYLE,
+            self.CLASS_NAME,
+            'CapsWriter Caption',
+            WS_POPUP,
+            0, 0, 1, 1,
+            None, None, hinstance, None,
+        )
+        if not hwnd:
+            logger.debug("创建原生分层悬浮条窗口失败")
+            self._ready.set()
+            return
+
+        with self._lock:
+            self._hwnd = int(hwnd)
+        self._ready.set()
+
+        msg = wintypes.MSG()
+        try:
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            with self._lock:
+                self._hwnd = None
+
+
 class CaptionOverlay:
-    def __init__(self, root: tk.Tk, palette: Palette, bridge: UiBridge):
-        self.root = root
-        self.palette = palette
-        self.bridge = bridge
-        self._win: Optional[tk.Toplevel] = None
-        self._frame: Optional[tk.Frame] = None
-        self._stripe: Optional[tk.Frame] = None
-        self._label: Optional[tk.Label] = None
+    """
+    录音状态 / 实时字幕 / 短提示悬浮条（纯 Python + 原生 Win32 分层窗口，零 Tk 依赖）。
+    所有公开事件方法均可安全从任意线程调用。
+    """
+
+    def __init__(
+        self,
+        palette: Optional[Palette] = None,
+        *,
+        native_window: Optional[bool] = None,
+    ) -> None:
+        self.palette: Palette = palette or resolve_palette()
+        self._use_native = (sys.platform == 'win32') if native_window is None else bool(native_window)
+        self._host: Optional[_NativeLayeredHost] = _NativeLayeredHost() if self._use_native else None
+
+        self._lock = threading.RLock()
         self._recording = False
         self._processing = False
+        self._visible = False
+        self._destroyed = False
         self._interim = ''
         self._notice = ''
         self._notice_level = 'warn'
-        self._show_job: Optional[str] = None
-        self._timeout_job: Optional[str] = None
-        self._hide_job: Optional[str] = None
-        self._notice_job: Optional[str] = None
-        # 第一次创建这个窗口要花 0.5 秒左右，提前在启动后的空闲时间建好（隐藏着），第一次按键就不会慢半拍
-        self._precreate_job: Optional[str] = root.after(PRECREATE_MS, self._precreate)
+        self._last_image: Optional[Image.Image] = None
 
-    def _precreate(self) -> None:
-        self._precreate_job = None
-        if self.mode != MODE_OFF:
-            try:
-                self._ensure_window()
-            except tk.TclError:
-                pass        # 窗口已销毁（启动后马上退出）
+        self._show_timer: Optional[threading.Timer] = None
+        self._timeout_timer: Optional[threading.Timer] = None
+        self._hide_timer: Optional[threading.Timer] = None
+        self._notice_timer: Optional[threading.Timer] = None
 
-    # ---- 事件入口（任意线程）----
-
-    def on_recording(self, active: bool) -> None:
-        self.bridge.post(self._recording_changed, active)
-
-    def on_interim(self, text: str) -> None:
-        self.bridge.post(self._interim_changed, text)
-
-    def on_done(self) -> None:
-        """结果已上屏 / 识别失败：提示条可以收起了"""
-        self.bridge.post(self._finish)
-
-    def on_notice(self, text: str, level: str = 'warn') -> None:
-        """一行短提示（静音 / 云端忙 / 网络失败）：显示在「正在听…」同一个位置，不弹屏幕中间的窗口"""
-        self.bridge.post(self._show_notice, text, level)
-
-    # ---- 界面线程 ----
+    # ---- 事件入口（线程安全，可从任意线程调用）----
 
     @property
     def mode(self) -> str:
         return str(getattr(Config, 'caption_mode', MODE_STATUS)).lower()
 
-    def _recording_changed(self, active: bool) -> None:
-        if self.mode == MODE_OFF:
-            return
-        self._cancel('_hide_job')
-        if active:
-            self._recording = True
-            self._processing = False
-            self._interim = ''
-            self._notice = ''               # 开始说话就收起上一次的错误提示
-            self._cancel('_notice_job')
-            self._cancel('_timeout_job')
-            self._cancel('_show_job')
-            self._show_job = self.root.after(SHOW_DELAY_MS, self._show_if_still_recording)
-        else:
-            self._recording = False
-            self._cancel('_show_job')
-            if self._win is not None and self._win.winfo_viewable():
-                self._processing = True
-                self._render()
-                self._timeout_job = self.root.after(PROCESSING_TIMEOUT_MS, self._hide)
-            # 还没显示出来就松手了（短按）：什么也不用做
+    @property
+    def visible(self) -> bool:
+        with self._lock:
+            return self._visible
 
-    def _show_notice(self, text: str, level: str = 'warn') -> None:
-        if not text:
-            return
-        self._cancel('_hide_job')
-        self._cancel('_timeout_job')
-        self._cancel('_notice_job')
-        self._notice = text
-        self._notice_level = level if level in NOTICE_COLORS else 'warn'
-        self._ensure_window()
-        self._render()
-        self._place()
-        self._win.deiconify()
-        self._win.lift()
-        self._notice_job = self.root.after(NOTICE_MS, self._notice_expired)
+    @property
+    def last_image(self) -> Optional[Image.Image]:
+        with self._lock:
+            return self._last_image
 
-    def _notice_expired(self) -> None:
-        self._notice_job = None
-        self._notice = ''
-        if not (self._recording or self._processing):
-            self._hide()
+    @property
+    def hwnd(self) -> Optional[int]:
+        return self._host.hwnd if self._host is not None else None
 
-    def _show_if_still_recording(self) -> None:
-        self._show_job = None
-        if self._recording:
-            self._ensure_window()
-            self._render()
-            self._place()
-            self._win.deiconify()
-            self._win.lift()
-
-    def _interim_changed(self, text: str) -> None:
-        if self.mode != MODE_LIVE or not (self._recording or self._processing):
-            return
-        self._interim = text
-        if self._win is not None and self._win.winfo_viewable():
-            self._render()          # 里面对可见窗口会重新定位并重设圆角区域
-
-    def _finish(self) -> None:
-        self._cancel('_timeout_job')
-        if self._win is not None and self._win.winfo_viewable():
-            self._cancel('_hide_job')
-            self._hide_job = self.root.after(HIDE_DELAY_MS, self._hide)
-        self._processing = False
-
-    def _hide(self) -> None:
-        self._cancel('_timeout_job')
-        self._cancel('_hide_job')
-        self._cancel('_notice_job')
-        self._processing = False
-        self._notice = ''
-        if self._win is not None:
-            self._win.withdraw()
-
-    def _cancel(self, attr: str) -> None:
-        job = getattr(self, attr)
-        if job is not None:
-            try:
-                self.root.after_cancel(job)
-            except tk.TclError:
-                pass
+    def _cancel_timer(self, attr: str) -> None:
+        t = getattr(self, attr, None)
+        if t is not None:
+            t.cancel()
             setattr(self, attr, None)
 
-    # ---- 窗口 ----
+    def _schedule(self, attr: str, delay_ms: int, fn) -> None:
+        self._cancel_timer(attr)
+        if self._destroyed:
+            return
+        t = threading.Timer(max(0.0, delay_ms / 1000.0), fn)
+        t.daemon = True
+        setattr(self, attr, t)
+        t.start()
+
+    def on_recording(self, active: bool) -> None:
+        with self._lock:
+            if self._destroyed or self.mode == MODE_OFF:
+                return
+            self._cancel_timer('_hide_timer')
+            if active:
+                self._recording = True
+                self._processing = False
+                self._interim = ''
+                self._notice = ''
+                self._cancel_timer('_notice_timer')
+                self._cancel_timer('_timeout_timer')
+                self._schedule('_show_timer', SHOW_DELAY_MS, self._show_if_still_recording)
+            else:
+                self._recording = False
+                self._cancel_timer('_show_timer')
+                if self._visible:
+                    self._processing = True
+                    self._render_locked()
+                    self._schedule('_timeout_timer', PROCESSING_TIMEOUT_MS, self._hide)
+
+    def on_interim(self, text: str) -> None:
+        with self._lock:
+            if self._destroyed or self.mode != MODE_LIVE or not (self._recording or self._processing):
+                return
+            self._interim = str(text or '')
+            if self._visible:
+                self._render_locked()
+
+    def on_done(self) -> None:
+        """结果已上屏 / 识别失败：提示条可以收起了"""
+        with self._lock:
+            if self._destroyed:
+                return
+            self._cancel_timer('_timeout_timer')
+            if self._visible:
+                self._schedule('_hide_timer', HIDE_DELAY_MS, self._hide)
+            self._processing = False
+
+    def on_notice(self, text: str, level: str = 'warn') -> None:
+        """一行短提示（静音 / 云端忙 / 网络失败）：显示在「正在听…」同一个位置"""
+        msg = str(text or '').strip()
+        if not msg:
+            return
+        with self._lock:
+            if self._destroyed:
+                return
+            self._cancel_timer('_hide_timer')
+            self._cancel_timer('_timeout_timer')
+            self._notice = msg
+            self._notice_level = level if level in NOTICE_COLORS else 'warn'
+            self._visible = True
+            self._render_locked()
+            self._schedule('_notice_timer', NOTICE_MS, self._notice_expired)
 
     def apply_palette(self, palette: Palette) -> None:
-        """热切主题时实时同步悬浮条配色（底色、边框、强调色指示条与文字色）"""
-        self.palette = palette
-        if self._win is None:
-            return
-        c = _caption_colors(palette)
-        try:
-            self._win.configure(background=c['border'])
-            if self._frame is not None:
-                self._frame.configure(background=c['bg'])
-            if self._label is not None:
-                self._label.configure(background=c['bg'])
-            self._render()
-        except tk.TclError:
-            pass
+        """热切主题或系统强调色变化时实时同步悬浮条配色"""
+        with self._lock:
+            if self._destroyed:
+                return
+            self.palette = palette
+            if self._visible:
+                self._render_locked()
 
-    def _ensure_window(self) -> None:
-        if self._win is not None:
-            return
-        c = _caption_colors(self.palette)
-        win = tk.Toplevel(self.root)
-        win.withdraw()
-        win.overrideredirect(True)
-        win.attributes('-topmost', True)
-        win.attributes('-alpha', 0.95)
-        win.configure(background=c['border'])
-        # 外层 1px 主题强调色描边 + 左侧柔和强调色细条 + 内层高对比正文区
-        frame = tk.Frame(win, background=c['bg'], bd=0, highlightthickness=0)
-        frame.pack(fill='both', expand=True, padx=max(1, s(1)), pady=max(1, s(1)))
-        stripe = tk.Frame(frame, background=c['accent'], width=max(3, s(4)), bd=0, highlightthickness=0)
-        stripe.pack(side='left', fill='y')
-        self._label = tk.Label(frame, text='', background=c['bg'], foreground=c['fg'], font=font(win, 14),
-                               justify='left', padx=s(16), pady=s(10), wraplength=int(self.root.winfo_screenwidth() * 0.6))
-        self._label.pack(side='left')
-        self._frame = frame
-        self._stripe = stripe
-        self._win = win
-        win.update_idletasks()
-        self._make_click_through(win)
+    # ---- 内部状态转换 ----
 
-    @staticmethod
-    def _make_click_through(win: tk.Toplevel) -> None:
-        """加上 NOACTIVATE / TOOLWINDOW / TRANSPARENT：不抢焦点、不进任务栏、鼠标穿透（64 位安全 HWND）"""
-        if not add_window_exstyle(win, WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT):
-            logger.debug("设置提示条窗口扩展样式跳过或失败")
+    def _show_if_still_recording(self) -> None:
+        with self._lock:
+            self._show_timer = None
+            if self._destroyed or not self._recording:
+                return
+            self._visible = True
+            self._render_locked()
 
-    def _text(self) -> str:
+    def _notice_expired(self) -> None:
+        with self._lock:
+            self._notice_timer = None
+            self._notice = ''
+            if not (self._recording or self._processing):
+                self._hide_locked()
+
+    def _hide(self) -> None:
+        with self._lock:
+            self._hide_locked()
+
+    def _hide_locked(self) -> None:
+        self._cancel_timer('_timeout_timer')
+        self._cancel_timer('_hide_timer')
+        self._cancel_timer('_notice_timer')
+        self._processing = False
+        self._notice = ''
+        self._visible = False
+        if self._host is not None:
+            self._host.hide()
+
+    def _text_locked(self) -> str:
         if self._processing:
             return self._interim + ' …' if self._interim else '识别中…'
         if self._notice:
@@ -247,48 +825,43 @@ class CaptionOverlay:
             return '● ' + self._interim
         return '● 正在听…'
 
-    def _render(self) -> None:
-        if self._label is None:
-            return
-        c = _caption_colors(self.palette)
+    def _scale_factor(self) -> float:
+        if sys.platform == 'win32':
+            try:
+                user32, _, _ = _configure_caption_win32()
+                if user32 is not None and hasattr(user32, 'GetDpiForSystem'):
+                    dpi = int(user32.GetDpiForSystem() or 96)
+                    if dpi > 0:
+                        return dpi / 96.0
+            except Exception:  # noqa: BLE001
+                pass
+        return 1.0
+
+    def _render_locked(self) -> None:
+        text = self._text_locked()
         notice = bool(self._notice) and not self._processing
-        if notice:
-            fg = c['error'] if self._notice_level == 'error' else c['warn']
-            stripe_color = fg
-        elif self._processing:
-            fg = c['fg']
-            stripe_color = c['muted']
-        else:
-            fg = c['fg']
-            stripe_color = c['accent']
-        self._label.configure(text=self._text(), background=c['bg'], foreground=fg)
-        if self._stripe is not None:
-            self._stripe.configure(background=stripe_color)
-        # 文字变了窗口宽度也会变（「正在听…」→「识别中…」、实时字幕越来越长）；
-        # 圆角是给窗口设的裁剪区域，不跟着重算的话右边两个角会被切掉变成直角。
-        if self._win is not None and self._win.winfo_viewable():
-            self._place()
-
-    def _place(self) -> None:
-        win = self._win
-        win.update_idletasks()
-        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
-        x = (self.root.winfo_screenwidth() - w) // 2
-        y = self.root.winfo_screenheight() - h - s(120)
-        win.geometry(f'+{x}+{y}')
-        self._round_corners(win, w, h)
-
-    @staticmethod
-    def _round_corners(win: tk.Toplevel, w: int, h: int) -> None:
-        """把窗口裁成圆角（64 位安全 HRGN，SetWindowRgn 失败时自动 DeleteObject 防止句柄泄漏）"""
-        set_rounded_window_region(win, w, h, s(16))
+        img = render_caption_bitmap(
+            text,
+            self.palette,
+            notice=notice,
+            notice_level=self._notice_level,
+            processing=self._processing,
+            scale=self._scale_factor(),
+        )
+        self._last_image = img
+        if self._host is not None:
+            self._host.present(img)
 
     def destroy(self) -> None:
-        for attr in ('_precreate_job', '_show_job', '_timeout_job', '_hide_job', '_notice_job'):
-            self._cancel(attr)
-        if self._win is not None:
-            try:
-                self._win.destroy()
-            except tk.TclError:
-                pass
-            self._win = None
+        """取消全部定时器并释放原生 Win32 窗口与 GDI 资源（幂等）"""
+        with self._lock:
+            self._destroyed = True
+            for attr in ('_show_timer', '_timeout_timer', '_hide_timer', '_notice_timer'):
+                self._cancel_timer(attr)
+            self._visible = False
+            self._recording = False
+            self._processing = False
+            host = self._host
+            self._host = None
+        if host is not None:
+            host.destroy()

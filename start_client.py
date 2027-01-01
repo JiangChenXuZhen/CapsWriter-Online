@@ -114,9 +114,9 @@ def main() -> int:
         return 0
 
     preload_client()
-    from core.client.gui import run_gui
+    from core.client.webui import run_webui
     try:
-        return run_gui(BASE_DIR, files, minimized='--minimized' in flags, instance=instance)
+        return run_webui(BASE_DIR, files, minimized='--minimized' in flags, instance=instance)
     finally:
         if instance is not None:
             instance.close()

@@ -34,8 +34,8 @@ def test_gen_version_info_parsing_and_priority():
 
     # 1. 默认回退读取 config_client.py 的 __version__（忽略非标签型分支名如 main）
     ver, tup = gvi.resolve_version(None, config_path=SRC_ROOT / 'config_client.py', env={'GITHUB_REF_NAME': 'main'})
-    assert ver == '1.0.2'
-    assert tup == (1, 0, 2, 0)
+    assert ver == '1.1.0'
+    assert tup == (1, 1, 0, 0)
 
     # 2. 标签形态 GITHUB_REF_NAME 优先于 config_client.__version__
     ver2, tup2 = gvi.resolve_version(None, config_path=SRC_ROOT / 'config_client.py', env={'GITHUB_REF_NAME': 'v3.4.5'})
@@ -113,7 +113,7 @@ def test_license_gitignore_and_readme_release_hygiene():
     assert not (SRC_ROOT / 'ONLINE_PORT_PLAN.md').exists()
     readme_text = (SRC_ROOT / 'README.md').read_text(encoding='utf-8')
     assert 'ONLINE_PORT_PLAN.md' not in readme_text
-    assert 'Code Signing & Privacy Policy' in readme_text
+    assert 'Code Signing Policy & Privacy' in readme_text
     assert 'SHA256SUMS.txt' in readme_text
     assert 'gh attestation verify' in readme_text
     assert '--owner JiangChenXuZhen' in readme_text
@@ -125,7 +125,10 @@ def test_build_exe_ps1_and_release_workflow_contracts():
     assert 'scripts\\gen_version_info.py' in ps1
     assert "'--version-file'" in ps1
     assert "robocopy 'LLM'" not in ps1
-    for flag in ('$ConfigOnly', '$SyncStage', '$StopRunning', '$KeepStage'):
+    assert "'--exclude-module', 'tkinter'" in ps1
+    assert 'ui-web\\dist' in ps1
+    assert "'--collect-all', 'webview'" in ps1
+    for flag in ('$ConfigOnly', '$SyncStage', '$SkipWebBuild', '$StopRunning', '$KeepStage'):
         assert flag in ps1
 
     wf_path = SRC_ROOT / '.github' / 'workflows' / 'release.yml'
@@ -153,8 +156,11 @@ def test_build_exe_ps1_and_release_workflow_contracts():
         }
 
     for required in (
-        '-m "not integration" -k "not test_caption_"',
-        'scripts\\build_exe.ps1',
+        'actions/setup-node@v4',
+        'npm --prefix ui-web ci',
+        'npm --prefix ui-web run build',
+        '-m "not integration" --tb=short',
+        'scripts\\build_exe.ps1 -SkipWebBuild',
         'actions/upload-artifact@v4',
         'actions/download-artifact@v4',
         'SHA256SUMS.txt',
