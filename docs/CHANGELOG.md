@@ -1,5 +1,12 @@
 # 更新日志
 
+## v1.1.1
+
+- **修复设置页滚轮无法滚动问题**：为 `.app-shell`（CSS Grid）补齐 `grid-template-rows: minmax(0, 1fr)` 与 `overflow: hidden`，为 `.main-stage` / `.page-scroll` 补齐 `min-height: 0` 与独立 `overflow-y: auto`，彻底消除视口溢出被外层裁切的问题；移除 `ui-web/src/main.tsx` 的全局非被动 `{ passive: false }` `wheel` 监听，改在 WebView2 宿主侧通过 `CoreWebView2.Settings.IsZoomControlEnabled = False` 禁用缩放，恢复 Chromium 合成器丝滑滚动。
+- **重做原生 Win32 悬浮条视觉**：彻底移除生硬的左侧竖条与高饱和蓝描边，改用对称内边距 + 单个带柔和外光晕的抗锯齿矢量语义圆点（录音珊瑚红 / 识别中主题强调色 / 警告与错误语义色）+ 极淡中性微边框与双层柔和底投影。
+- **应用图标随主题动态换色（任务栏 / 标题栏 / 系统托盘）**：新增 `core/client/gui/icon_theme.py` 纯 Pillow 矢量动态图标引擎（WinUI 3 为 Fluent 蓝 `#0078D4`、Material 3 为标志性薰衣草紫 `#6750A4`、Classic 为钴蓝 `#2563EB`），缓存于 `%LOCALAPPDATA%\CapsWriter-Online\icons\`；热切主题立即同步更新任务栏、标题栏（释放旧 `HICON` 零泄漏）及系统托盘图标；默认静态 `assets/icon.ico` / `icon.png` 同步为 WinUI 3 Fluent 蓝。
+- **Release 自动说明补齐 SignPath 英文政策链接**：在 `.github/workflows/release.yml` 自动生成的 Release 正文中附带 `Code Signing Policy & Privacy` 链接、`gh attestation verify` 校验命令及完整卸载说明。
+
 ## v1.1.0
 
 - **全新 WebView2 桌面界面（彻底移除 Tkinter）**：

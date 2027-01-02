@@ -28,6 +28,7 @@ from ..events import bus
 from ..gui import autostart, theme
 from ..gui.caption import CaptionOverlay
 from ..gui.controller import ClientController, compute_title
+from ..gui.icon_theme import ensure_theme_icon, render_tray_images, resolve_icon_scheme_name
 from ..gui.log_buffer import LogBuffer
 from ..gui.win32_utils import (
     DWMSBT_MAINWINDOW,
@@ -94,7 +95,15 @@ class _WebTray:
 
     TITLE = 'CapsWriter Online'
 
-    def __init__(self, base_dir: Path, controller: ClientController, on_show, on_quit) -> None:
+    def __init__(
+        self,
+        base_dir: Path,
+        controller: ClientController,
+        on_show,
+        on_quit,
+        *,
+        icon_scheme: str = 'winui3',
+    ) -> None:
         self._base_dir = Path(base_dir)
         self._controller = controller
         self._on_show = on_show
@@ -102,6 +111,8 @@ class _WebTray:
         self._lock = threading.Lock()
         self.icon = None
         self.running = False
+        self._recording = False
+        self._icon_scheme = icon_scheme
         self._idle_image = None
         self._rec_image = None
 
@@ -133,17 +144,20 @@ class _WebTray:
             logger.warning(f"WebView2 托盘不可用: {e}")
             return False
 
-        icon_path = str(self._base_dir / 'assets' / 'icon.ico')
-        idle = _create_icon(icon_path)
-        rec = idle.copy().convert('RGBA')
-        w, h = rec.size
-        r = max(4, w // 4)
-        ImageDraw.Draw(rec).ellipse(
-            [w - 2 * r - 1, h - 2 * r - 1, w - 2, h - 2],
-            fill=(235, 40, 40, 255),
-            outline=(255, 255, 255, 255),
-            width=max(1, w // 32),
-        )
+        try:
+            idle, rec = render_tray_images(self._icon_scheme, size=64)
+        except Exception:  # noqa: BLE001
+            icon_path = str(self._base_dir / 'assets' / 'icon.ico')
+            idle = _create_icon(icon_path)
+            rec = idle.copy().convert('RGBA')
+            w, h = rec.size
+            r = max(4, w // 4)
+            ImageDraw.Draw(rec).ellipse(
+                [w - 2 * r - 1, h - 2 * r - 1, w - 2, h - 2],
+                fill=(235, 40, 40, 255),
+                outline=(255, 255, 255, 255),
+                width=max(1, w // 32),
+            )
         self._idle_image, self._rec_image = idle, rec
 
         menu = pystray.Menu(
@@ -164,13 +178,32 @@ class _WebTray:
         threading.Thread(target=icon.run, name='WebTrayIcon', daemon=True).start()
         return True
 
-    def set_recording(self, active: bool) -> None:
+    def update_theme_icon(self, scheme_name: str) -> None:
+        """热切主题时实时更新系统托盘空闲/录音图标色系"""
+        try:
+            idle, rec = render_tray_images(scheme_name, size=64)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"生成托盘主题图标失败: {e}")
+            return
         with self._lock:
+            self._icon_scheme = scheme_name
+            self._idle_image, self._rec_image = idle, rec
             icon = self.icon
             if icon is None:
                 return
             try:
-                icon.icon = self._rec_image if active else self._idle_image
+                icon.icon = self._rec_image if self._recording else self._idle_image
+            except Exception:  # noqa: BLE001
+                pass
+
+    def set_recording(self, active: bool) -> None:
+        with self._lock:
+            self._recording = bool(active)
+            icon = self.icon
+            if icon is None:
+                return
+            try:
+                icon.icon = self._rec_image if self._recording else self._idle_image
             except Exception:  # noqa: BLE001
                 pass
 
@@ -226,6 +259,7 @@ class WebWindow:
         self._window = None
         self._hwnd: Optional[int] = None
         self._win_icons: tuple[Optional[int], Optional[int]] = (None, None)
+        self._icon_scheme: Optional[str] = None
         self._maximized = False
         self._hidden = False
         self._quitting = False
@@ -286,8 +320,41 @@ class WebWindow:
                 pass
         return None
 
+    def _configure_webview_settings(self) -> None:
+        """在 WebView2 宿主侧原生禁用缩放控件（取代前端非被动 wheel 监听，恢复合成器丝滑滚动）"""
+        win = self._window
+        if win is None or sys.platform != 'win32':
+            return
+        try:
+            native = getattr(win, 'native', None)
+            wv = getattr(native, 'webview', None)
+            if wv is None:
+                return
+
+            def _apply() -> None:
+                core = getattr(wv, 'CoreWebView2', None)
+                settings = getattr(core, 'Settings', None) if core is not None else None
+                if settings is None:
+                    return
+                try:
+                    settings.IsZoomControlEnabled = False
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    settings.IsPinchZoomEnabled = False
+                except Exception:  # noqa: BLE001
+                    pass
+
+            if hasattr(wv, 'InvokeRequired') and wv.InvokeRequired:
+                from System import Action
+                wv.Invoke(Action(_apply))
+            else:
+                _apply()
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"配置 WebView2 缩放策略跳过: {e}")
+
     def sync_native_chrome(self, theme_info: Optional[Dict[str, Any]] = None) -> None:
-        """同步 Win11 标题栏暗色模式、标题栏底色、Mica 背景与原生悬浮条配色"""
+        """同步 Win11 标题栏暗色模式、标题栏底色、Mica 背景、原生悬浮条配色与主题联动图标"""
         info = theme_info or build_theme_tokens()
         pal = theme.resolve_palette(
             info.get('mode'),
@@ -297,6 +364,7 @@ class WebWindow:
         theme.set_current(pal)
         if self.caption is not None:
             self.caption.apply_palette(pal)
+        self._apply_icons(info)
         hwnd = self._resolve_hwnd()
         if not hwnd:
             return
@@ -309,10 +377,28 @@ class WebWindow:
             backdrop=DWMSBT_MAINWINDOW if info.get('design') == 'fluent' else None,
         )
 
-    def _apply_icons(self) -> None:
+    def _apply_icons(self, theme_info: Optional[Dict[str, Any]] = None, *, force: bool = False) -> None:
+        """按当前主题生成/缓存对应色系的高清多帧图标，并同步刷新任务栏、标题栏与托盘图标"""
+        info = theme_info or build_theme_tokens()
+        scheme = resolve_icon_scheme_name(info.get('mode'), info.get('design'))
+        if not force and scheme == self._icon_scheme and (self._win_icons[0] or self._win_icons[1]):
+            return
+
+        ico: Optional[Path] = None
+        try:
+            ico = ensure_theme_icon(scheme)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"生成主题图标失败，回退静态 icon.ico: {e}")
+            fallback = self.base_dir / 'assets' / 'icon.ico'
+            if fallback.is_file():
+                ico = fallback
+
+        if self._tray is not None:
+            self._tray.update_theme_icon(scheme)
+
         hwnd = self._resolve_hwnd()
-        ico = self.base_dir / 'assets' / 'icon.ico'
-        if not hwnd or not ico.is_file():
+        if not hwnd or ico is None or not ico.is_file():
+            self._icon_scheme = scheme
             return
         new_big, new_small = set_hwnd_icons(hwnd, ico)
         if new_big or new_small:
@@ -320,6 +406,7 @@ class WebWindow:
             self._win_icons = (new_big, new_small)
             destroy_icon(old_big)
             destroy_icon(old_small)
+            self._icon_scheme = scheme
 
     def _destroy_icons(self) -> None:
         old_big, old_small = self._win_icons
@@ -560,6 +647,7 @@ class WebWindow:
             )
 
         tokens = build_theme_tokens()
+        initial_scheme = resolve_icon_scheme_name(tokens.get('mode'), tokens.get('design'))
         self._hidden = bool(minimized)
         self._window = webview.create_window(
             title=f'CapsWriter Online {__version__}',
@@ -573,9 +661,16 @@ class WebWindow:
             text_select=True,
         )
         self._window.events.closing += self._on_closing
+        self._window.events.loaded += self._configure_webview_settings
 
         if self._use_tray:
-            tray = _WebTray(self.base_dir, self.controller, self.show, self.quit)
+            tray = _WebTray(
+                self.base_dir,
+                self.controller,
+                self.show,
+                self.quit,
+                icon_scheme=initial_scheme,
+            )
             if tray.start():
                 self._tray = tray
 
@@ -583,10 +678,11 @@ class WebWindow:
         initial_files = [str(Path(f)) for f in (files or []) if Path(f).is_file()]
 
         def _on_started() -> None:
-            # 稍等原生窗口句柄就绪，套用 Win11 高清图标、暗色标题栏与 Mica 背景
+            # 稍等原生窗口句柄就绪，套用主题高清图标、暗色标题栏、Mica 背景与禁用 WebView2 缩放
             time.sleep(0.15)
-            self._apply_icons()
+            self._apply_icons(tokens, force=True)
             self.sync_native_chrome(tokens)
+            self._configure_webview_settings()
             self.controller.start()
             if initial_files:
                 self.api.start_file_transcribe(initial_files)

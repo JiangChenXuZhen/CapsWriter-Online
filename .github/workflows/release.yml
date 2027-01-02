@@ -184,6 +184,16 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ### Verification & Code Signing Policy
+
+            - **Code Signing Policy & Privacy:** See [README — Code Signing Policy & Privacy](https://github.com/JiangChenXuZhen/CapsWriter-Online#code-signing-policy--privacy).
+            - **Verify Archive Integrity & Provenance:**
+              ```powershell
+              Get-FileHash .\CapsWriter-Online-${{ github.ref_name }}-win64.zip -Algorithm SHA256
+              gh attestation verify .\CapsWriter-Online-${{ github.ref_name }}-win64.zip --owner JiangChenXuZhen
+              ```
+            - **Uninstall & Data Removal:** Disable autostart in Settings (if enabled), quit the app (`CapsWriter-Online.exe --quit`), and delete the extracted folder along with `%LOCALAPPDATA%\CapsWriter-Online\` if present. No background services or drivers are installed.
           files: |
             dist_release/CapsWriter-Online-*.zip
             dist_release/SHA256SUMS.txt

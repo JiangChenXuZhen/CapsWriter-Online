@@ -233,17 +233,28 @@ def test_win32_utils_declares_64bit_icon_api_signatures():
 
 
 def test_caption_bitmap_rendering_and_premultiplied_bgra():
-    light_img = render_caption_bitmap('● 正在听…', theme.WINUI3_LIGHT, scale=1.25)
+    light_img = render_caption_bitmap('正在听…', theme.WINUI3_LIGHT, scale=1.25)
     dark_img = render_caption_bitmap('● 正在听…', theme.WINUI3_DARK, scale=1.25)
+    proc_img = render_caption_bitmap('识别中…', theme.WINUI3_DARK, processing=True, scale=1.25)
     m3_img = render_caption_bitmap('实时字幕很长很长会自动换行测试一下效果', theme.M3_DARK, scale=1.0, max_width=240)
 
     assert light_img.mode == 'RGBA' and light_img.width >= 100 and light_img.height >= 40
     assert dark_img.mode == 'RGBA'
     assert m3_img.height > light_img.height * 0.8
-    # 浅色与深色中心底色像素应明显不同
+    # 浅色与深色底色像素明显不同，且无左侧全高蓝竖条（左侧上缘接近纯背景，不再有高饱和蓝竖杠）
+    top_left_inside = dark_img.getpixel((18, 12))
+    assert top_left_inside[2] < 120, '不应再在胶囊左侧绘制高亮蓝色竖条'
     assert light_img.getpixel((light_img.width // 2, light_img.height // 2)) != dark_img.getpixel(
         (dark_img.width // 2, dark_img.height // 2)
     )
+    # 录音红点与识别中主题强调色点应有清晰色差（直接检测语义圆点中心像素）
+    dot_x = int(round((6 + 16 + 4.2) * 1.25))
+    dot_y = int(round(4 * 1.25 + (dark_img.height - (4 + 8) * 1.25) / 2))
+    rec_px = dark_img.getpixel((dot_x, dot_y))
+    proc_px = proc_img.getpixel((dot_x, dot_y))
+    assert rec_px[0] > 200 and rec_px[0] > rec_px[2] + 60     # 录音态：柔和珊瑚红圆点
+    assert proc_px[2] > 200 and proc_px[2] > proc_px[0] + 60  # 识别态：WinUI 3 强调蓝圆点
+
     # 预乘 BGRA 字节长度精确等于 w * h * 4，且透明角像素全为 0
     bgra = rgba_to_premultiplied_bgra(light_img)
     assert len(bgra) == light_img.width * light_img.height * 4
@@ -271,7 +282,7 @@ def test_caption_state_machine_timers_live_mode_and_theme_switch(monkeypatch):
         # 2. 长按显示 -> 松手转识别中 -> on_done 自动隐藏
         ov.on_recording(True)
         time.sleep(0.06)
-        assert ov.visible is True and ov._text_locked() == '● 正在听…'
+        assert ov.visible is True and ov._text_locked() == '正在听…'
         img_light = ov.last_image
 
         # 热切主题立刻重绘
@@ -289,7 +300,7 @@ def test_caption_state_machine_timers_live_mode_and_theme_switch(monkeypatch):
         ov.on_recording(True)
         time.sleep(0.06)
         ov.on_interim('你好世界')
-        assert ov._text_locked() == '● 你好世界'
+        assert ov._text_locked() == '你好世界'
         ov.on_recording(False)
         assert ov._text_locked() == '你好世界 …'
         # 松手后若一直没来 on_done，超时自动隐藏

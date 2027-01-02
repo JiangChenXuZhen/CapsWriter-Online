@@ -2,15 +2,16 @@
 """
 原生 Win32 分层窗口「正在听…」悬浮条（零 Tkinter 依赖）
 
-按住说话期间在屏幕下方居中显示「● 正在听…」，松手后显示「识别中…」，结果上屏后消失；
+按住说话期间在屏幕下方居中显示精致的圆角胶囊（「正在听…」），松手后显示「识别中…」，结果上屏后消失；
 「实时字幕」模式下，Live 返回的临时识别文本会边说边显示在这里。
 
 实现要点：
 1. 纯 64 位安全 ctypes Win32 API（RegisterClassExW / CreateWindowExW / UpdateLayeredWindow /
    CreateDIBSection / GetMessageW / PostMessageW）+ Pillow 2x 超采样抗锯齿圆角胶囊与文字。
-2. 窗口样式严格包含 WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_TOPMOST：
+2. 视觉采用精致原生系统浮层风格：无生硬左侧竖条、无高饱和外描边；对称内边距 + 单个带柔光晕的
+   矢量抗锯齿语义圆点（录音红 / 识别主题强调色 / 警告琥珀 / 错误红）+ 极淡中性微边框与柔和底投影。
+3. 窗口样式严格包含 WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_TOPMOST：
    绝不抢焦点、鼠标穿透、不进入任务栏或 Alt+Tab。
-3. 跟随当前 WinUI 3 / Material 3 主题底色、描边与 DWM 动态强调色细条，热切主题实时生效。
 4. 独立轻量 Win32 消息泵线程，销毁时完整释放所有 GDI 位图/DC 与 HWND 句柄，杜绝句柄泄漏。
 """
 
@@ -20,7 +21,6 @@ import ctypes
 from ctypes import wintypes
 import os
 from pathlib import Path
-import queue
 import sys
 import threading
 from typing import List, Optional, Tuple
@@ -249,17 +249,20 @@ def _hex_rgba(color: str, alpha: int = 255) -> Tuple[int, int, int, int]:
 
 
 def _caption_colors(pal: Palette) -> dict:
-    """根据当前主题（深浅色、WinUI 3 / M3 及动态强调色）派生悬浮条柔和且高可读的配色"""
+    """根据当前主题派生克制、精致的原生系统浮层配色（无生硬彩色边框）"""
     if pal.dark:
-        bg = pal.field if pal.kind in ('winui3', 'm3') else _blend(pal.bg, '#ffffff', 0.08)
-        border = _blend(bg, pal.accent, 0.55)
+        bg = _blend(pal.bg, '#ffffff', 0.08) if pal.kind != 'm3' else pal.field
+        border_rgba = (255, 255, 255, 34)
+        recording_dot = '#ff6b6b'
     else:
-        bg = pal.field if pal.kind in ('winui3', 'm3') else '#ffffff'
-        border = _blend(bg, pal.accent, 0.45)
+        bg = '#ffffff' if pal.kind != 'm3' else pal.field
+        border_rgba = (0, 0, 0, 26)
+        recording_dot = '#f04438'
     return {
         'bg': bg,
         'fg': pal.text,
-        'border': border,
+        'border_rgba': border_rgba,
+        'recording_dot': recording_dot,
         'accent': pal.accent,
         'muted': pal.muted,
         'warn': pal.warn,
@@ -314,104 +317,127 @@ def render_caption_bitmap(
     notice_level: str = 'warn',
     processing: bool = False,
     scale: float = 1.0,
-    max_width: int = 760,
+    max_width: int = 720,
 ) -> Image.Image:
     """
-    用 Pillow 2x 超采样渲染真透明抗锯齿圆角悬浮胶囊（返回 RGBA Image）。
-    纯函数设计，供原生分层窗口推送与离线单元测试共同调用。
+    用 Pillow 2x 超采样渲染精致原生系统浮层圆角胶囊（返回 RGBA Image）。
+    - 无左侧竖条，左右内边距对称；
+    - 单个抗锯齿矢量语义圆点 + 极淡外光晕，与文字严格垂直居中；
+    - 极淡中性微边框 + 柔和底部投影。
     """
     sc = max(0.75, float(scale or 1.0))
-    ss = 2  # 2x 超采样保证圆角与文字边缘极致顺滑
+    ss = 2
     c = _caption_colors(palette)
 
-    if notice:
-        fg_hex = c['error'] if notice_level == 'error' else c['warn']
-        stripe_hex = fg_hex
-    elif processing:
-        fg_hex = c['fg']
-        stripe_hex = c['muted']
-    else:
-        fg_hex = c['fg']
-        stripe_hex = c['accent']
+    # 剥离可能传入的旧前缀圆点，避免与矢量语义圆点重叠
+    clean_text = (text or '正在听…').lstrip()
+    if clean_text.startswith('●'):
+        clean_text = clean_text[1:].lstrip()
+    if not clean_text:
+        clean_text = '正在听…'
 
-    font_px = max(12, int(round(15 * sc)))
+    if notice:
+        dot_hex = c['error'] if notice_level == 'error' else c['warn']
+        fg_hex = dot_hex
+    elif processing:
+        dot_hex = c['accent']
+        fg_hex = c['fg']
+    else:
+        dot_hex = c['recording_dot']
+        fg_hex = c['fg']
+
+    font_px = max(12, int(round(14.5 * sc)))
     font_hi = _load_font(font_px * ss)
 
     pad_x = int(round(16 * sc))
-    pad_y = int(round(10 * sc))
-    stripe_w = max(3, int(round(4 * sc)))
-    stripe_gap = int(round(10 * sc))
-    border_w = max(1, int(round(1 * sc)))
-    margin = int(round(4 * sc))  # 预留微小柔边余量，防圆角抗锯齿被裁切
-    max_text_w = max(120, int(round(max_width * sc)) - (pad_x * 2 + stripe_w + stripe_gap + margin * 2))
+    pad_y = int(round(9 * sc))
+    dot_r = max(3.5, 4.2 * sc)
+    halo_r = dot_r * 1.9
+    dot_gap = int(round(9 * sc))
+    margin_x = int(round(6 * sc))
+    margin_top = int(round(4 * sc))
+    margin_bottom = int(round(8 * sc))  # 底部留出柔和投影空间
+    dot_slot_w = int(round(dot_r * 2))
+    max_text_w = max(120, int(round(max_width * sc)) - (pad_x * 2 + dot_slot_w + dot_gap + margin_x * 2))
 
-    # 测量换行后的精确文本包围盒
     probe_img = Image.new('RGBA', (8, 8), (0, 0, 0, 0))
     probe_draw = ImageDraw.Draw(probe_img)
-    lines = _wrap_text(probe_draw, text or '● 正在听…', font_hi, max_text_w * ss)
-    line_heights: List[int] = []
+    lines = _wrap_text(probe_draw, clean_text, font_hi, max_text_w * ss)
+    line_boxes: List[Tuple[int, int, int, int]] = []
     max_line_w = 0
     for ln in lines:
         bbox = probe_draw.textbbox((0, 0), ln or ' ', font=font_hi)
         max_line_w = max(max_line_w, bbox[2] - bbox[0])
-        line_heights.append(max(font_px * ss, bbox[3] - bbox[1]))
+        line_boxes.append(bbox)
+    line_heights = [max(font_px * ss, b[3] - b[1]) for b in line_boxes]
     line_gap_hi = int(round(5 * sc * ss))
     total_text_h_hi = sum(line_heights) + line_gap_hi * max(0, len(lines) - 1)
 
     content_w = int(round(max_line_w / ss))
     content_h = int(round(total_text_h_hi / ss))
 
-    pill_w = max(int(round(120 * sc)), content_w + pad_x * 2 + stripe_w + stripe_gap)
-    pill_h = max(int(round(42 * sc)), content_h + pad_y * 2)
-    img_w = pill_w + margin * 2
-    img_h = pill_h + margin * 2
+    pill_w = max(int(round(112 * sc)), pad_x + dot_slot_w + dot_gap + content_w + pad_x)
+    pill_h = max(int(round(38 * sc)), content_h + pad_y * 2)
+    img_w = pill_w + margin_x * 2
+    img_h = pill_h + margin_top + margin_bottom
 
     hi = Image.new('RGBA', (img_w * ss, img_h * ss), (0, 0, 0, 0))
     draw = ImageDraw.Draw(hi)
 
-    radius = int(round((16 if palette.kind == 'm3' else 10) * sc))
-    radius = min(radius, pill_h // 2)
+    # 单行呈现标准完整胶囊圆角，多行收束为克制大圆角
+    if len(lines) == 1:
+        radius = pill_h // 2
+    else:
+        radius = min(pill_h // 2, int(round((18 if palette.kind == 'm3' else 12) * sc)))
 
-    x0 = margin * ss
-    y0 = margin * ss
-    x1 = (margin + pill_w) * ss - 1
-    y1 = (margin + pill_h) * ss - 1
+    x0 = margin_x * ss
+    y0 = margin_top * ss
+    x1 = (margin_x + pill_w) * ss - 1
+    y1 = (margin_top + pill_h) * ss - 1
 
-    # 柔和外阴影层
-    shadow_alpha = 46 if not palette.dark else 84
-    draw.rounded_rectangle(
-        [x0, y0 + int(round(2 * sc * ss)), x1, y1 + int(round(2 * sc * ss))],
-        radius=radius * ss,
-        fill=(0, 0, 0, shadow_alpha),
-    )
+    # 两层极柔和底部投影（无脏边）
+    if palette.dark:
+        shadow_passes = ((4, 2, 24), (2, 1, 46))
+    else:
+        shadow_passes = ((4, 2, 14), (2, 1, 28))
+    for dy, spread, alpha in shadow_passes:
+        sp = int(round(spread * sc * ss))
+        off = int(round(dy * sc * ss))
+        draw.rounded_rectangle(
+            [x0 - sp, y0 + off, x1 + sp, y1 + off + sp],
+            radius=radius * ss + sp,
+            fill=(0, 0, 0, alpha),
+        )
 
-    # 胶囊主体 + 1px 主题强调描边
+    # 胶囊主体 + 极淡中性微边框
     draw.rounded_rectangle(
         [x0, y0, x1, y1],
         radius=radius * ss,
-        fill=_hex_rgba(c['bg'], 244),
-        outline=_hex_rgba(c['border'], 235),
-        width=max(1, border_w * ss),
+        fill=_hex_rgba(c['bg'], 242),
+        outline=c['border_rgba'],
+        width=max(1, int(round(1 * sc * ss))),
     )
 
-    # 左侧圆角强调色细条（状态一目了然）
-    sx0 = (margin + int(round(10 * sc))) * ss
-    sy0 = (margin + int(round(9 * sc))) * ss
-    sx1 = sx0 + stripe_w * ss
-    sy1 = (margin + pill_h - int(round(9 * sc))) * ss
-    if sy1 > sy0:
-        draw.rounded_rectangle(
-            [sx0, sy0, sx1, sy1],
-            radius=max(2, (stripe_w * ss) // 2),
-            fill=_hex_rgba(stripe_hex, 255),
-        )
+    # 左侧单个抗锯齿矢量语义圆点 + 极淡柔和外光晕（与第一行文字中心严格对齐）
+    dot_cx = x0 + (pad_x + dot_r) * ss
+    dot_cy = (y0 + y1) / 2.0
+    halo_alpha = 52 if not notice and not processing else 40
+    draw.ellipse(
+        [dot_cx - halo_r * ss, dot_cy - halo_r * ss, dot_cx + halo_r * ss, dot_cy + halo_r * ss],
+        fill=_hex_rgba(dot_hex, halo_alpha),
+    )
+    draw.ellipse(
+        [dot_cx - dot_r * ss, dot_cy - dot_r * ss, dot_cx + dot_r * ss, dot_cy + dot_r * ss],
+        fill=_hex_rgba(dot_hex, 255),
+    )
 
-    # 绘制文字（垂直居中）
-    tx = sx1 + stripe_gap * ss
-    ty = y0 + max(0, ((y1 - y0) - total_text_h_hi) // 2) - int(round(1 * sc * ss))
+    # 绘制文字（精准按实际字形 bbox 垂直居中，杜绝基线偏低）
+    tx = x0 + (pad_x + dot_slot_w + dot_gap) * ss
+    ty = y0 + max(0, ((y1 - y0) - total_text_h_hi) // 2)
     fg_rgba = _hex_rgba(fg_hex, 255)
-    for ln, lh in zip(lines, line_heights):
-        draw.text((tx, ty), ln, font=font_hi, fill=fg_rgba)
+    for ln, lh, bbox in zip(lines, line_heights, line_boxes):
+        # 补偿字体上沿留白 bbox[1]，让文字视觉中线与圆点中心严丝合缝
+        draw.text((tx, ty - bbox[1] // 2), ln, font=font_hi, fill=fg_rgba)
         ty += lh + line_gap_hi
 
     return hi.resize((img_w, img_h), Image.Resampling.LANCZOS)
@@ -537,7 +563,7 @@ class _NativeLayeredHost:
         left, top, right, bottom = self._work_area(user32)
         scale = self._dpi_scale(user32)
         x = left + max(0, ((right - left) - w) // 2)
-        y = max(top + 8, bottom - h - int(round(72 * scale)))
+        y = max(top + 8, bottom - h - int(round(68 * scale)))
 
         screen_dc = user32.GetDC(None)
         if not screen_dc:
@@ -822,8 +848,8 @@ class CaptionOverlay:
         if self._notice:
             return self._notice
         if self.mode == MODE_LIVE and self._interim:
-            return '● ' + self._interim
-        return '● 正在听…'
+            return self._interim
+        return '正在听…'
 
     def _scale_factor(self) -> float:
         if sys.platform == 'win32':

@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 # 版本信息
-__version__ = '1.1.0'
+__version__ = '1.1.1'
 
 # 项目运行根目录（打包版以 exe 所在目录为准，源码版以本文件所在目录为准）
 if getattr(sys, 'frozen', False):

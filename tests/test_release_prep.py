@@ -34,8 +34,8 @@ def test_gen_version_info_parsing_and_priority():
 
     # 1. 默认回退读取 config_client.py 的 __version__（忽略非标签型分支名如 main）
     ver, tup = gvi.resolve_version(None, config_path=SRC_ROOT / 'config_client.py', env={'GITHUB_REF_NAME': 'main'})
-    assert ver == '1.1.0'
-    assert tup == (1, 1, 0, 0)
+    assert ver == '1.1.1'
+    assert tup == (1, 1, 1, 0)
 
     # 2. 标签形态 GITHUB_REF_NAME 优先于 config_client.__version__
     ver2, tup2 = gvi.resolve_version(None, config_path=SRC_ROOT / 'config_client.py', env={'GITHUB_REF_NAME': 'v3.4.5'})
@@ -166,6 +166,8 @@ def test_build_exe_ps1_and_release_workflow_contracts():
         'SHA256SUMS.txt',
         'actions/attest-build-provenance@v2',
         'softprops/action-gh-release@v2',
+        'Code Signing Policy & Privacy',
+        'gh attestation verify',
         'SignPath Foundation',
     ):
         assert required in wf_text

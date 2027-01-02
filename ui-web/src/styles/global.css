@@ -120,7 +120,10 @@ html, body, #root {
 .app-shell {
   display: grid;
   grid-template-columns: var(--nav-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
+  min-height: 0;
+  overflow: hidden;
   background: var(--bg);
   transition: grid-template-columns 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -283,19 +286,26 @@ html, body, #root {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   height: 100%;
+  overflow: hidden;
   background: var(--bg);
 }
 
 .page-scroll {
-  flex: 1;
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 20px 28px 36px;
 }
 
 .page-container {
   max-width: 960px;
   margin: 0 auto;
-  animation: page-entrance 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: page-entrance 150ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 @keyframes page-entrance {

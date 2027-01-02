@@ -52,6 +52,9 @@ class DummyController:
     def test_connection(self, cb):
         cb(True, '')
 
+    def shutdown(self):
+        pass
+
     def retry_history_record(self, record_id, audio_path, *, store=None, force_silent=False, on_done=None):
         from core.client.history_retry import RetryResult
         self.retry_calls.append((record_id, Path(audio_path), force_silent))
@@ -275,3 +278,92 @@ def test_web_api_usage_files_logs_and_window_hooks(tmp_path, monkeypatch):
     api.win_toggle_maximize()
     api.win_close()
     assert hook_calls == ['min', 'max', 'close']
+
+
+def test_theme_dynamic_icons_and_hicon_lifecycle(tmp_path, monkeypatch):
+    from core.client.gui import icon_theme
+    from core.client.webui import host
+
+    # 1. 主题到图标色系映射
+    assert icon_theme.resolve_icon_scheme_name('auto', 'fluent') == 'winui3'
+    assert icon_theme.resolve_icon_scheme_name('winui3-dark', 'fluent') == 'winui3'
+    assert icon_theme.resolve_icon_scheme_name('m3-auto', 'm3') == 'm3'
+    assert icon_theme.resolve_icon_scheme_name('m3-light', 'm3') == 'm3'
+    assert icon_theme.resolve_icon_scheme_name('native') == 'classic'
+    assert icon_theme.resolve_icon_scheme_name('dark') == 'classic'
+
+    # 2. WinUI 3（Fluent 蓝）与 M3（薰衣草紫）生成主色明显不同的多帧高清图标
+    win_img = icon_theme.render_themed_icon(64, 'winui3')
+    m3_img = icon_theme.render_themed_icon(64, 'm3')
+    cls_img = icon_theme.render_themed_icon(64, 'classic')
+    # 取角落圆角方块内的底色像素（避开中央图形）
+    p_win = win_img.getpixel((6, 32))
+    p_m3 = m3_img.getpixel((6, 32))
+    p_cls = cls_img.getpixel((6, 32))
+    assert p_win[2] > p_win[0] + 120   # Fluent 蓝：B 远大于 R
+    assert p_m3[0] > 80 and p_m3[2] > 140 and p_m3 != p_win  # M3 薰衣草紫
+    assert p_cls != p_m3
+
+    # 3. 缓存落盘生成合法多帧 ICO，且二次调用直接命中缓存
+    ico_w = icon_theme.ensure_theme_icon('winui3', cache_dir=tmp_path)
+    ico_m = icon_theme.ensure_theme_icon('m3', cache_dir=tmp_path)
+    assert ico_w.is_file() and ico_m.is_file() and ico_w != ico_m
+    assert ico_w.read_bytes() != ico_m.read_bytes()
+
+    # 4. WebWindow._apply_icons 热切主题时释放旧 HICON 并同步刷新托盘图标
+    destroyed = []
+    tray_updates = []
+    seq = iter([(101, 102), (201, 202)])
+    monkeypatch.setattr(host, 'ensure_theme_icon', lambda s: ico_w if s == 'winui3' else ico_m)
+    monkeypatch.setattr(host, 'set_hwnd_icons', lambda hwnd, path: next(seq))
+    monkeypatch.setattr(host, 'destroy_icon', lambda h: destroyed.append(h) if h else None)
+
+    win = host.WebWindow(tmp_path, controller=DummyController(), use_tray=False)
+    try:
+        win._hwnd = 0x12345
+        win._tray = SimpleNamespace(update_theme_icon=tray_updates.append, stop=lambda: None)
+        win._apply_icons({'mode': 'auto', 'design': 'fluent'}, force=True)
+        assert win._win_icons == (101, 102)
+        assert tray_updates == ['winui3']
+
+        # 热切到 M3 -> 加载新 HICON 并释放旧 (101, 102)
+        win._apply_icons({'mode': 'm3-auto', 'design': 'm3'})
+        assert win._win_icons == (201, 202)
+        assert destroyed == [101, 102]
+        assert tray_updates == ['winui3', 'm3']
+    finally:
+        win._cleanup()
+    assert destroyed == [101, 102, 201, 202]
+
+
+def test_webui_scroll_layout_contract_and_native_zoom_disable():
+    import re
+
+    src_root = Path(__file__).resolve().parents[1]
+    css = (src_root / 'ui-web' / 'src' / 'styles' / 'global.css').read_text(encoding='utf-8')
+    main_tsx = (src_root / 'ui-web' / 'src' / 'main.tsx').read_text(encoding='utf-8')
+    host_py = (src_root / 'core' / 'client' / 'webui' / 'host.py').read_text(encoding='utf-8')
+
+    def _rule_block(selector: str) -> str:
+        m = re.search(rf'{re.escape(selector)}\s*\{{([^}}]*)\}}', css)
+        assert m is not None, f'缺少 CSS 规则 {selector}'
+        return m.group(1)
+
+    app_shell = _rule_block('.app-shell')
+    assert 'grid-template-rows: minmax(0, 1fr)' in app_shell
+    assert 'overflow: hidden' in app_shell
+
+    main_stage = _rule_block('.main-stage')
+    assert 'min-height: 0' in main_stage
+    assert 'overflow: hidden' in main_stage
+
+    page_scroll = _rule_block('.page-scroll')
+    assert 'min-height: 0' in page_scroll
+    assert 'overflow-y: auto' in page_scroll
+
+    # 禁止前端在 window 上挂非被动 wheel 监听器阻断合成器平滑滚动
+    assert 'passive: false' not in main_tsx
+    assert "addEventListener(\n  'wheel'" not in main_tsx
+    assert "addEventListener('wheel'" not in main_tsx
+    # 改为在 WebView2 宿主侧禁用缩放控件
+    assert 'IsZoomControlEnabled = False' in host_py

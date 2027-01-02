@@ -19,14 +19,6 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-window.addEventListener(
-  'wheel',
-  (e) => {
-    if (e.ctrlKey) e.preventDefault();
-  },
-  { passive: false }
-);
-
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <App />

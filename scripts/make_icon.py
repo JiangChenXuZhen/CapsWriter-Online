@@ -23,11 +23,29 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Material 3 基线色板（浅色方案）
-PRIMARY = (103, 80, 164, 255)               # #6750A4  主色：图标底
-ON_PRIMARY = (255, 255, 255, 255)           # #FFFFFF  主色上的图形
-PRIMARY_CONTAINER = (234, 221, 255, 255)    # #EADDFF  主色容器
-TERTIARY_CONTAINER = (255, 216, 228, 255)   # #FFD8E4  三级容器
+# 默认主题色板：WinUI 3（Fluent 2）蓝色；支持 --scheme m3 / classic 切换其他色板
+SCHEMES = {
+    'winui3': (
+        (0, 120, 212, 255),             # #0078D4 Fluent 蓝主底色
+        (255, 255, 255, 255),           # #FFFFFF 白色线条
+        (207, 232, 255, 255),           # #CFE8FF 浅天蓝话筒胶囊
+        (224, 242, 254, 255),           # #E0F2FE 冰蓝文字横条
+    ),
+    'm3': (
+        (103, 80, 164, 255),            # #6750A4 Material 3 薰衣草紫
+        (255, 255, 255, 255),           # #FFFFFF
+        (234, 221, 255, 255),           # #EADDFF
+        (255, 216, 228, 255),           # #FFD8E4
+    ),
+    'classic': (
+        (37, 99, 235, 255),             # #2563EB 钴蓝
+        (255, 255, 255, 255),           # #FFFFFF
+        (219, 234, 254, 255),           # #DBEAFE
+        (191, 219, 254, 255),           # #BFDBFE
+    ),
+}
+DEFAULT_SCHEME = 'winui3'
+PRIMARY, ON_PRIMARY, PRIMARY_CONTAINER, TERTIARY_CONTAINER = SCHEMES[DEFAULT_SCHEME]
 
 SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
 SS = 8                                      # 超采样倍数
@@ -354,6 +372,13 @@ def candidates_sheet(names=CANDIDATES) -> Image.Image:
 
 
 def main(argv: list[str]) -> None:
+    global PRIMARY, ON_PRIMARY, PRIMARY_CONTAINER, TERTIARY_CONTAINER
+    scheme = DEFAULT_SCHEME
+    if '--scheme' in argv:
+        idx = argv.index('--scheme')
+        if idx + 1 < len(argv) and argv[idx + 1] in SCHEMES:
+            scheme = argv[idx + 1]
+    PRIMARY, ON_PRIMARY, PRIMARY_CONTAINER, TERTIARY_CONTAINER = SCHEMES[scheme]
     assets = ROOT / 'assets'
     if '--candidates' in argv:
         names = [a for a in argv if a in GLYPHS] or CANDIDATES
@@ -365,7 +390,7 @@ def main(argv: list[str]) -> None:
     write_ico(assets / 'icon.ico', [images[s] for s in SIZES])
     images[256].save(assets / 'icon.png', optimize=True)
     preview(images).save(assets / 'icon_preview.png', optimize=True)
-    print('已生成', assets / 'icon.ico', '图案', glyph, '尺寸', SIZES)
+    print('已生成', assets / 'icon.ico', '色系', scheme, '图案', glyph, '尺寸', SIZES)
 
 
 if __name__ == '__main__':
