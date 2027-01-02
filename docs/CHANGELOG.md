@@ -1,5 +1,12 @@
 # 更新日志
 
+## v1.1.3
+
+- **彻底修复剪贴板粘贴上屏失效与输入法/提权窗口丢字问题**：
+  - Windows 下 `_send_paste_shortcut()` 改用 64 位安全 Win32 `SendInput`（40 字节 `_INPUT` 联合体）发送带扫描码（`MapVirtualKeyW`）的虚拟键码序列 `VK_CONTROL` + `VK_V`，彻底摆脱 `pynput` 字符 `'v'` 在中文输入法/CapsLock/编辑器下的误触发问题。
+  - 写入剪贴板后通过 `GetClipboardSequenceNumber` 轮询校验写入落地（最长 100ms）并固定缓冲 40ms 后再发 `Ctrl+V`，消除与 SyncClipboard、Windows 剪贴板历史等工具的竞态。
+  - 新增 Windows UIPI 前台管理员提权窗口检测（`is_foreground_elevated()`）：当目标窗口为管理员权限或 `SendInput` 发送受阻时，跳过恢复旧剪贴板、将识别结果安全保留在剪贴板并在原生悬浮条明确提示手动 `Ctrl+V`；同步加固模拟打字模式 `_type_text()` 的 UIPI 与异常兜底，不再静默丢字。
+
 ## v1.1.2
 
 - **精调 WinUI 3 / PowerToys 原厂四层色阶与微高光控件**：

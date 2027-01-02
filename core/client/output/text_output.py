@@ -20,6 +20,8 @@ import keyboard
 
 from config_client import ClientConfig as Config
 from core.client.clipboard import paste_text
+from core.client.clipboard.clipboard import UIPI_NOTICE_MESSAGE, is_foreground_elevated, safe_copy
+from core.client.events import bus
 from core.tools.window_detector import get_active_window_info
 from . import logger
 
@@ -231,13 +233,24 @@ class TextOutput:
         """
         通过模拟打字方式输出文本
 
-        Windows 优先使用 64 位安全 Win32 SendInput 批量注入 KEYEVENTF_UNICODE，
-        避免逐字延迟卡顿；非 Windows 或失败时回退 keyboard.write。
+        Windows 下先检测前台管理员提权窗口（UIPI），若会拦截则将文本写入剪贴板并弹窗提示；
+        否则优先使用 64 位安全 Win32 SendInput 批量注入 KEYEVENTF_UNICODE，
+        非 Windows 或失败时回退 keyboard.write，并在回退也异常时写入剪贴板防丢字。
 
         Args:
             text: 要输出的文本
         """
         logger.debug(f"使用打字方式输出文本，长度: {len(text)}")
+        if sys.platform == 'win32' and is_foreground_elevated():
+            safe_copy(text)
+            logger.warning("打字模式检测到前台窗口为管理员权限（UIPI），文本已保留在剪贴板")
+            bus.emit('notice', message=UIPI_NOTICE_MESSAGE, level='warn')
+            return
         if sys.platform == 'win32' and send_unicode_win32(text):
             return
-        keyboard.write(text)
+        try:
+            keyboard.write(text)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"模拟打字失败，文本已保留在剪贴板: {e}")
+            safe_copy(text)
+            bus.emit('notice', message='模拟打字失败，文本已保留在剪贴板，请手动 Ctrl+V', level='warn')

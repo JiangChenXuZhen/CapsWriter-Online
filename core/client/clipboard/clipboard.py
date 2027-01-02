@@ -6,11 +6,15 @@
 1. 统一互斥锁，避免并发粘贴与 LLM 读选区互相踩踏
 2. Windows 下全格式（文本 / 图片 DIB / 文件列表 HDROP / 富文本注册格式）快照与恢复，绝不以空串清空非文本剪贴板
 3. 安全读写剪贴板文本（支持多种编码）
-4. 可配置恢复延迟的模拟粘贴（默认 0.35s，防止慢应用误贴旧剪贴板密码/内容）
+4. 64 位安全 Win32 SendInput 发送虚拟键码 Ctrl+V（含扫描码）+ GetClipboardSequenceNumber 写入校验 + 40ms 缓冲
+5. 前台管理员提权窗口（UIPI）感知：被拦截或发送失败时保留识别文本在剪贴板并在悬浮条明确提示
 """
 from __future__ import annotations
 
 import asyncio
+import ctypes
+from ctypes import wintypes
+import os
 import platform
 import struct
 import sys
@@ -24,6 +28,7 @@ import pyclip
 from pynput import keyboard
 
 from config_client import ClientConfig as Config
+from core.client.events import bus
 from . import logger
 
 
@@ -49,6 +54,226 @@ _CF_DIBV5 = 17
 
 _TEXT_FORMATS = {_CF_TEXT, _CF_OEMTEXT, _CF_UNICODETEXT}
 _BINARY_FORMATS = {_CF_DIB, _CF_DIBV5, _CF_TIFF, _CF_RIFF, _CF_WAVE}
+
+# Win32 SendInput / UIPI 常量
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+VK_CONTROL = 0x11
+VK_V = 0x56
+MAPVK_VK_TO_VSC = 0
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x0008
+TokenElevation = 20
+ERROR_ACCESS_DENIED = 5
+
+# 剪贴板写入校验与稳定缓冲时间（秒）
+CLIPBOARD_VERIFY_TIMEOUT = 0.10
+CLIPBOARD_VERIFY_INTERVAL = 0.005
+CLIPBOARD_SETTLE_DELAY = 0.04
+
+UIPI_NOTICE_MESSAGE = '目标窗口为管理员权限，文本已保留在剪贴板，请手动 Ctrl+V'
+PASTE_FAIL_NOTICE_MESSAGE = '粘贴快捷键发送失败，文本已保留在剪贴板，请手动 Ctrl+V'
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ('dx', wintypes.LONG),
+        ('dy', wintypes.LONG),
+        ('mouseData', wintypes.DWORD),
+        ('dwFlags', wintypes.DWORD),
+        ('time', wintypes.DWORD),
+        ('dwExtraInfo', ctypes.c_size_t),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ('wVk', wintypes.WORD),
+        ('wScan', wintypes.WORD),
+        ('dwFlags', wintypes.DWORD),
+        ('time', wintypes.DWORD),
+        ('dwExtraInfo', ctypes.c_size_t),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ('uMsg', wintypes.DWORD),
+        ('wParamL', wintypes.WORD),
+        ('wParamH', wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ('mi', _MOUSEINPUT),
+        ('ki', _KEYBDINPUT),
+        ('hi', _HARDWAREINPUT),
+    ]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [
+        ('type', wintypes.DWORD),
+        ('union', _INPUT_UNION),
+    ]
+
+
+_WIN32_APIS = None
+_WIN32_LOCK = threading.Lock()
+
+
+def _configure_clipboard_win32():
+    """配置 64 位安全的 Win32 SendInput / 剪贴板序列号 / UIPI 权限检测 API（幂等）"""
+    global _WIN32_APIS
+    if sys.platform != 'win32':
+        return None, None, None
+    if _WIN32_APIS is not None:
+        return _WIN32_APIS
+    with _WIN32_LOCK:
+        if _WIN32_APIS is not None:
+            return _WIN32_APIS
+        user32 = ctypes.WinDLL('user32', use_last_error=True)
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+
+        user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
+        user32.SendInput.restype = wintypes.UINT
+
+        user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+        user32.MapVirtualKeyW.restype = wintypes.UINT
+
+        user32.GetClipboardSequenceNumber.argtypes = []
+        user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+
+        _WIN32_APIS = (user32, kernel32, advapi32)
+        return _WIN32_APIS
+
+
+def _is_process_elevated(proc_handle, advapi32, kernel32) -> Optional[bool]:
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(proc_handle, TOKEN_QUERY, ctypes.byref(token)):
+        return None
+    try:
+        elev = wintypes.DWORD(0)
+        ret_len = wintypes.DWORD(0)
+        ok = advapi32.GetTokenInformation(
+            token,
+            TokenElevation,
+            ctypes.byref(elev),
+            ctypes.sizeof(elev),
+            ctypes.byref(ret_len),
+        )
+        if not ok:
+            return None
+        return bool(elev.value)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def is_foreground_elevated() -> bool:
+    """
+    检测当前进程是否会被 Windows UIPI 拦截向前台窗口注入按键。
+
+    仅当「当前进程非管理员提权」且「前台窗口所属进程为管理员提权（或 OpenProcess 返回
+    ERROR_ACCESS_DENIED）」时返回 True；非 Windows、同进程或当前已是管理员则返回 False。
+    """
+    if sys.platform != 'win32':
+        return False
+    try:
+        user32, kernel32, advapi32 = _configure_clipboard_win32()
+        if user32 is None or kernel32 is None or advapi32 is None:
+            return False
+
+        # 当前进程本身已提权时，UIPI 不会拦截向管理员窗口注入输入
+        self_elevated = _is_process_elevated(kernel32.GetCurrentProcess(), advapi32, kernel32)
+        if self_elevated is True:
+            return False
+
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        fg_pid = int(pid.value)
+        if fg_pid <= 0 or fg_pid == os.getpid():
+            return False
+
+        ctypes.set_last_error(0)
+        hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, fg_pid)
+        if not hproc:
+            err = ctypes.get_last_error()
+            return err == ERROR_ACCESS_DENIED
+        try:
+            fg_elevated = _is_process_elevated(hproc, advapi32, kernel32)
+            return fg_elevated is True
+        finally:
+            kernel32.CloseHandle(hproc)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"检测前台窗口提权状态失败: {e}")
+        return False
+
+
+def _get_clipboard_sequence() -> Optional[int]:
+    if sys.platform != 'win32':
+        return None
+    try:
+        user32, _, _ = _configure_clipboard_win32()
+        if user32 is None:
+            return None
+        return int(user32.GetClipboardSequenceNumber())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _build_paste_inputs(user32) -> Any:
+    """构建 64 位安全 Win32 SendInput 的 Ctrl+V 虚拟键码序列（含扫描码）"""
+    scan_ctrl = int(user32.MapVirtualKeyW(VK_CONTROL, MAPVK_VK_TO_VSC) or 0)
+    scan_v = int(user32.MapVirtualKeyW(VK_V, MAPVK_VK_TO_VSC) or 0)
+    seq = (
+        (VK_CONTROL, scan_ctrl, 0),
+        (VK_V, scan_v, 0),
+        (VK_V, scan_v, KEYEVENTF_KEYUP),
+        (VK_CONTROL, scan_ctrl, KEYEVENTF_KEYUP),
+    )
+    arr = (_INPUT * len(seq))()
+    for idx, (vk, scan, flags) in enumerate(seq):
+        arr[idx].type = INPUT_KEYBOARD
+        arr[idx].union.ki.wVk = vk
+        arr[idx].union.ki.wScan = scan
+        arr[idx].union.ki.dwFlags = flags
+        arr[idx].union.ki.time = 0
+        arr[idx].union.ki.dwExtraInfo = 0
+    return arr
 
 
 @dataclass
@@ -312,7 +537,29 @@ def save_and_restore_clipboard():
             restore_clipboard_snapshot(snap)
 
 
-def _send_paste_shortcut() -> None:
+def _send_paste_shortcut() -> bool:
+    """
+    发送系统粘贴快捷键：
+    - Windows：64 位安全 Win32 SendInput 发送 VK_CONTROL + VK_V（带扫描码），
+      彻底免疫输入法激活 / CapsLock / 终端误识别；返回是否全部事件成功入队。
+    - macOS / Linux：使用 pynput 发送 Cmd+V / Ctrl+V。
+    """
+    if sys.platform == 'win32':
+        user32, _, _ = _configure_clipboard_win32()
+        if user32 is None:
+            return False
+        arr = _build_paste_inputs(user32)
+        expected = len(arr)
+        try:
+            sent = int(user32.SendInput(expected, ctypes.byref(arr), ctypes.sizeof(_INPUT)))
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Win32 SendInput 发送 Ctrl+V 异常: {e}")
+            return False
+        if sent != expected:
+            logger.warning(f"Win32 SendInput 发送 Ctrl+V 不完整（{sent}/{expected}），可能被 UIPI 拦截")
+            return False
+        return True
+
     controller = keyboard.Controller()
     if platform.system() == 'Darwin':
         with controller.pressed(keyboard.Key.cmd):
@@ -320,6 +567,20 @@ def _send_paste_shortcut() -> None:
     else:
         with controller.pressed(keyboard.Key.ctrl):
             controller.tap('v')
+    return True
+
+
+async def _wait_clipboard_ready(seq_before: Optional[int], expected_text: str) -> None:
+    """等待剪贴板序列号变化确认写入落地（最多 100ms），再缓冲 40ms 防第三方剪贴板工具竞态"""
+    if seq_before is not None:
+        deadline = time.monotonic() + CLIPBOARD_VERIFY_TIMEOUT
+        while time.monotonic() < deadline:
+            cur_seq = _get_clipboard_sequence()
+            if cur_seq is not None and cur_seq != seq_before:
+                break
+            await asyncio.sleep(CLIPBOARD_VERIFY_INTERVAL)
+    if CLIPBOARD_SETTLE_DELAY > 0:
+        await asyncio.sleep(CLIPBOARD_SETTLE_DELAY)
 
 
 async def paste_text(
@@ -328,7 +589,7 @@ async def paste_text(
     restore_delay: Optional[float] = None,
 ):
     """
-    通过模拟 Ctrl+V 粘贴文本（全局互斥锁串行化 + 全格式剪贴板保护 + 可配置恢复延迟）
+    通过模拟 Ctrl+V 粘贴文本（全局互斥锁串行化 + 全格式剪贴板保护 + 序列号校验 + UIPI 提权感知）
 
     Args:
         text: 要粘贴的文本
@@ -342,14 +603,33 @@ async def paste_text(
 
     await asyncio.to_thread(_CLIPBOARD_LOCK.acquire)
     try:
+        uipi_blocked = is_foreground_elevated()
         snap = snapshot_clipboard() if restore_clipboard else None
+        keep_in_clipboard = False
         try:
+            seq_before = _get_clipboard_sequence()
             pyclip.copy(text)
             logger.debug(f"已复制文本到剪贴板，长度: {len(text)}")
-            _send_paste_shortcut()
-            logger.debug("已发送粘贴命令 (Ctrl+V)")
+            await _wait_clipboard_ready(seq_before, text)
+
+            if uipi_blocked:
+                keep_in_clipboard = True
+                logger.warning("检测到前台窗口为管理员权限（UIPI），跳过 Ctrl+V 并将文本保留在剪贴板")
+                bus.emit('notice', message=UIPI_NOTICE_MESSAGE, level='warn')
+            else:
+                sent = _send_paste_shortcut()
+                if sent is False:
+                    keep_in_clipboard = True
+                    bus.emit('notice', message=PASTE_FAIL_NOTICE_MESSAGE, level='warn')
+                else:
+                    logger.debug("已发送粘贴命令 (Ctrl+V)")
         finally:
-            if restore_clipboard and snap is not None and (snap.restorable or snap.text):
+            if (
+                restore_clipboard
+                and not keep_in_clipboard
+                and snap is not None
+                and (snap.restorable or snap.text)
+            ):
                 await asyncio.sleep(delay)
                 restore_clipboard_snapshot(snap)
     finally:
