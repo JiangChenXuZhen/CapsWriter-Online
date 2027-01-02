@@ -2,15 +2,23 @@ export type PageId = 'overview' | 'history' | 'usage' | 'files' | 'settings' | '
 
 export interface ThemeTokens {
   bg: string;
+  layer: string;
+  layer_border: string;
   surface: string;
   surface_alt: string;
   surface_hover: string;
   surface_pressed: string;
+  flyout_bg: string;
   field: string;
   text: string;
   muted: string;
   border: string;
   border_strong: string;
+  ctrl_bg: string;
+  ctrl_hover: string;
+  ctrl_pressed: string;
+  ctrl_border: string;
+  ctrl_border_edge: string;
   track: string;
   accent: string;
   accent_hover: string;

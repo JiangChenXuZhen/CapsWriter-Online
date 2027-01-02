@@ -43,13 +43,13 @@ LIGHT = Palette(False, '#fafafa', '#1b1b1b', '#6b7280', '#e5e7eb', '#2563eb', '#
 DARK = Palette(True, '#1c1c1c', '#f3f4f6', '#9ca3af', '#3a3a3a', '#60a5fa', '#34d399', '#4ade80', '#fbbf24', '#f87171',
                select='#2f5d9e', field='#262626')
 
-# WinUI 3（Windows 11 Fluent Design 2）基线色板
+# WinUI 3（Windows 11 Fluent Design 2 / PowerToys 原厂四层色阶基线色板）
 WINUI3_LIGHT = Palette(
-    False, '#f3f3f3', '#1a1a1a', '#5f5f5f', '#e0e0e0', '#005fb8', '#008272', '#0f7b0f', '#9d5d00', '#c42b1c',
+    False, '#f3f3f3', '#1a1a1a', '#5c5c5c', '#e0e0e0', '#005fb8', '#008272', '#0f7b0f', '#9d5d00', '#c42b1c',
     select='#e5f1fb', on_select='#1a1a1a', field='#ffffff', kind='winui3',
 )
 WINUI3_DARK = Palette(
-    True, '#202020', '#f3f3f3', '#c5c5c5', '#3a3a3a', '#60cdff', '#34d399', '#6ccb5f', '#f6c445', '#ff99a4',
+    True, '#202020', '#ffffff', '#c8c8c8', '#3a3a3a', '#60cdff', '#34d399', '#6ccb5f', '#f6c445', '#ff99a4',
     select='#293b4d', on_select='#ffffff', field='#2d2d2d', kind='winui3',
 )
 WINUI3_UI = {

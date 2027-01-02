@@ -1,5 +1,11 @@
 # 更新日志
 
+## v1.1.2
+
+- **精调 WinUI 3 / PowerToys 原厂四层色阶与微高光控件**：
+  - 确立完整四层视觉层次：`--bg`（浅 `#f3f3f3` / 深 `#202020`）→ 右侧圆角内容层 `--layer`（浅 `rgba(255,255,255,0.50)` / 深 `rgba(58,58,58,0.30)`，配合 `8px` 左上圆角与 `--layer-border` 极淡边线，去掉 `.nav-pane` 硬分割线）→ 透明叠层卡片 `--surface`（浅 `rgba(255,255,255,0.72)` / 深 `rgba(255,255,255,0.0512)`）→ 控件微高光描边（`--ctrl-bg` / `--ctrl-hover` / `--ctrl-pressed` / `--ctrl-border` / `--ctrl-border-edge`，深色顶边微高光 `rgba(255,255,255,0.095)`、浅色底边微阴影 `rgba(0,0,0,0.16)`，应用于按钮、下拉框与输入框）。
+  - 同步优化 WinUI 3 文字层级（深色主字纯白 `#ffffff` / 次要 `#c8c8c8`；浅色主字 `#1a1a1a` / 次要 `#5c5c5c`），全部满足 WCAG AA 对比度，浮层下拉/弹窗/底部保存栏使用独立实底 `--flyout-bg` 防止透字；Material 3 Expressive 皮肤保持原样不变。
+
 ## v1.1.1
 
 - **修复设置页滚轮无法滚动问题**：为 `.app-shell`（CSS Grid）补齐 `grid-template-rows: minmax(0, 1fr)` 与 `overflow: hidden`，为 `.main-stage` / `.page-scroll` 补齐 `min-height: 0` 与独立 `overflow-y: auto`，彻底消除视口溢出被外层裁切的问题；移除 `ui-web/src/main.tsx` 的全局非被动 `{ passive: false }` `wheel` 监听，改在 WebView2 宿主侧通过 `CoreWebView2.Settings.IsZoomControlEnabled = False` 禁用缩放，恢复 Chromium 合成器丝滑滚动。

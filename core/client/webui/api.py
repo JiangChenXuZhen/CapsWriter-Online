@@ -116,15 +116,23 @@ def build_theme_tokens(
         surface_pressed = '#1e1b24' if dark else '#ece3f7'
         tokens = {
             'bg': pal.bg,
+            'layer': pal.bg,
+            'layer_border': ui['outline_variant'],
             'surface': surface,
             'surface_alt': pal.field,
             'surface_hover': surface_hover,
             'surface_pressed': surface_pressed,
+            'flyout_bg': surface,
             'field': pal.field,
             'text': pal.text,
             'muted': pal.muted,
             'border': ui['outline_variant'],
             'border_strong': ui['outline'],
+            'ctrl_bg': surface,
+            'ctrl_hover': surface_hover,
+            'ctrl_pressed': surface_pressed,
+            'ctrl_border': ui['outline'],
+            'ctrl_border_edge': ui['outline'],
             'track': pal.track,
             'accent': ui['primary'],
             'accent_hover': theme._blend(ui['primary'], ui['on_primary'], 0.08),
@@ -141,17 +149,55 @@ def build_theme_tokens(
         }
     else:
         pal, ui = theme.derive_winui3_colors(dark, sys_accent)
+        if dark:
+            layer = 'rgba(58, 58, 58, 0.30)'
+            layer_border = 'rgba(0, 0, 0, 0.22)'
+            surface = 'rgba(255, 255, 255, 0.0512)'
+            surface_alt = 'rgba(255, 255, 255, 0.0326)'
+            surface_hover = 'rgba(255, 255, 255, 0.0605)'
+            surface_pressed = 'rgba(255, 255, 255, 0.0419)'
+            flyout_bg = '#2c2c2c'
+            border = 'rgba(0, 0, 0, 0.16)'
+            border_strong = 'rgba(255, 255, 255, 0.08)'
+            ctrl_bg = 'rgba(255, 255, 255, 0.0605)'
+            ctrl_hover = 'rgba(255, 255, 255, 0.0837)'
+            ctrl_pressed = 'rgba(255, 255, 255, 0.0326)'
+            ctrl_border = 'rgba(255, 255, 255, 0.07)'
+            ctrl_border_edge = 'rgba(255, 255, 255, 0.095)'
+        else:
+            layer = 'rgba(255, 255, 255, 0.50)'
+            layer_border = 'rgba(0, 0, 0, 0.058)'
+            surface = 'rgba(255, 255, 255, 0.72)'
+            surface_alt = 'rgba(249, 249, 249, 0.65)'
+            surface_hover = 'rgba(0, 0, 0, 0.0373)'
+            surface_pressed = 'rgba(0, 0, 0, 0.0241)'
+            flyout_bg = '#fcfcfc'
+            border = 'rgba(0, 0, 0, 0.058)'
+            border_strong = 'rgba(0, 0, 0, 0.14)'
+            ctrl_bg = 'rgba(255, 255, 255, 0.72)'
+            ctrl_hover = 'rgba(249, 249, 249, 0.50)'
+            ctrl_pressed = 'rgba(249, 249, 249, 0.30)'
+            ctrl_border = 'rgba(0, 0, 0, 0.058)'
+            ctrl_border_edge = 'rgba(0, 0, 0, 0.16)'
         tokens = {
             'bg': pal.bg,
-            'surface': ui['surface'],
-            'surface_alt': '#272727' if dark else '#f7f7f7',
-            'surface_hover': ui['surface_hover'],
-            'surface_pressed': ui['surface_pressed'],
+            'layer': layer,
+            'layer_border': layer_border,
+            'surface': surface,
+            'surface_alt': surface_alt,
+            'surface_hover': surface_hover,
+            'surface_pressed': surface_pressed,
+            'flyout_bg': flyout_bg,
             'field': pal.field,
             'text': pal.text,
             'muted': pal.muted,
-            'border': ui['border'],
-            'border_strong': ui['border_strong'],
+            'border': border,
+            'border_strong': border_strong,
+            'ctrl_bg': ctrl_bg,
+            'ctrl_hover': ctrl_hover,
+            'ctrl_pressed': ctrl_pressed,
+            'ctrl_border': ctrl_border,
+            'ctrl_border_edge': ctrl_border_edge,
             'track': pal.track,
             'accent': ui['accent'],
             'accent_hover': ui['accent_hover'],

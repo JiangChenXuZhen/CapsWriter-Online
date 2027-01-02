@@ -367,3 +367,58 @@ def test_webui_scroll_layout_contract_and_native_zoom_disable():
     assert "addEventListener('wheel'" not in main_tsx
     # 改为在 WebView2 宿主侧禁用缩放控件
     assert 'IsZoomControlEnabled = False' in host_py
+
+
+def test_winui3_powertoys_four_layer_tokens_and_css_rules():
+    from core.client.gui import theme
+    from core.client.webui.api import build_theme_tokens
+
+    # 1. WinUI 3 浅色 / 深色四层色阶与微高光控件 Token
+    wl = build_theme_tokens('winui3-light', accent_hex='#005fb8')['tokens']
+    wd = build_theme_tokens('winui3-dark', accent_hex='#60cdff')['tokens']
+    m3 = build_theme_tokens('m3-dark', accent_hex='#d0bcff')['tokens']
+
+    assert wl['bg'] == '#f3f3f3'
+    assert wl['layer'] == 'rgba(255, 255, 255, 0.50)'
+    assert wl['layer_border'] == 'rgba(0, 0, 0, 0.058)'
+    assert wl['surface'] == 'rgba(255, 255, 255, 0.72)'
+    assert wl['border'] == 'rgba(0, 0, 0, 0.058)'
+    assert wl['ctrl_bg'] == 'rgba(255, 255, 255, 0.72)'
+    assert wl['ctrl_border_edge'] == 'rgba(0, 0, 0, 0.16)'
+    assert wl['text'] == '#1a1a1a' and wl['muted'] == '#5c5c5c'
+
+    assert wd['bg'] == '#202020'
+    assert wd['layer'] == 'rgba(58, 58, 58, 0.30)'
+    assert wd['layer_border'] == 'rgba(0, 0, 0, 0.22)'
+    assert wd['surface'] == 'rgba(255, 255, 255, 0.0512)'
+    assert wd['surface_alt'] == 'rgba(255, 255, 255, 0.0326)'
+    assert wd['border'] == 'rgba(0, 0, 0, 0.16)'
+    assert wd['border_strong'] == 'rgba(255, 255, 255, 0.08)'
+    assert wd['ctrl_bg'] == 'rgba(255, 255, 255, 0.0605)'
+    assert wd['ctrl_hover'] == 'rgba(255, 255, 255, 0.0837)'
+    assert wd['ctrl_pressed'] == 'rgba(255, 255, 255, 0.0326)'
+    assert wd['ctrl_border_edge'] == 'rgba(255, 255, 255, 0.095)'
+    assert wd['text'] == '#ffffff' and wd['muted'] == '#c8c8c8'
+
+    # Material 3 保持原色板不变
+    assert m3['bg'] == theme.M3_DARK.bg and m3['text'] == theme.M3_DARK.text
+
+    # 2. CSS 规则与 bridge.ts 映射完整
+    src_root = Path(__file__).resolve().parents[1]
+    css = (src_root / 'ui-web' / 'src' / 'styles' / 'global.css').read_text(encoding='utf-8')
+    bridge = (src_root / 'ui-web' / 'src' / 'bridge.ts').read_text(encoding='utf-8')
+
+    for snippet in (
+        'border-right: none;',
+        'background: var(--layer);',
+        'border-top-left-radius: 8px;',
+        'border-top: 1px solid var(--layer-border);',
+        'border-left: 1px solid var(--layer-border);',
+        'var(--ctrl-bg)',
+        'var(--ctrl-border-edge)',
+        'var(--flyout-bg',
+    ):
+        assert snippet in css
+
+    for css_var in ('--layer', '--layer-border', '--ctrl-bg', '--ctrl-hover', '--ctrl-pressed', '--ctrl-border', '--ctrl-border-edge', '--flyout-bg'):
+        assert css_var in bridge
